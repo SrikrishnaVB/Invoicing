@@ -1,0 +1,206 @@
+/**
+ * Core domain types shared across the application.
+ */
+
+export interface CompanyProfile {
+  id: string;
+  name: string;
+  address: string;
+  contact_email: string;
+  contact_phone: string;
+  gstin?: string;
+  msme_number?: string;
+  qr_code_url?: string;
+  invoice_prefix?: string;
+  invoice_padding?: number;
+  default_currency: string;
+  payment_instructions: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CompanyFormInput {
+  name: string;
+  address: string;
+  contactEmail: string;
+  contactPhone: string;
+  gstin?: string;
+  msmeNumber?: string;
+  qrCodeUrl?: string;
+  invoicePrefix?: string;
+  invoicePadding?: number;
+  defaultCurrency: string;
+  paymentInstructions: string;
+}
+
+export interface Customer {
+  id: string;
+  company_id: string;
+  name: string;
+  billing_address: string;
+  contact_person: string;
+  phone: string;
+  email: string;
+  gstin: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CustomerFormInput {
+  name: string;
+  billingAddress: string;
+  contactPerson: string;
+  phone: string;
+  email: string;
+  gstin: string;
+}
+
+export type GstMode = 'none' | 'cgst_sgst' | 'igst';
+
+export type InvoiceStatus =
+  | 'draft'
+  | 'sent'
+  | 'partially_paid'
+  | 'paid'
+  | 'overdue'
+  | 'cancelled';
+
+export interface InvoiceLineItem {
+  id?: string;
+  sort_order: number;
+  description: string;
+  hsn_sac?: string;
+  quantity: number;
+  unit_price: number;
+  discount_amount: number;
+  gst_rate: number;
+  taxable_amount: number;
+  gst_amount: number;
+  line_total: number;
+}
+
+export interface InvoicePayment {
+  id: string;
+  invoice_id: string;
+  company_id: string;
+  amount: number;
+  payment_date: string;
+  payment_method: string;
+  reference: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface PaymentFormInput {
+  amount: number;
+  paymentDate: string;
+  paymentMethod: string;
+  reference: string;
+  notes: string;
+}
+
+export interface InvoiceActivity {
+  id: string;
+  invoice_id: string;
+  company_id: string;
+  action: string;
+  description: string;
+  created_at: string;
+}
+
+export interface Invoice {
+  id: string;
+  company_id: string;
+  customer_id: string | null;
+  invoice_number: string;
+  status: InvoiceStatus;
+  invoice_date: string;
+  payment_terms: string;
+  due_date: string;
+  eway_bill_number: string;
+  vehicle_number: string;
+  place_of_supply: string;
+  currency_code: string;
+  gst_mode: GstMode;
+  seller_name: string;
+  seller_address: string;
+  seller_gstin: string;
+  seller_msme_number?: string;
+  seller_qr_code_url?: string;
+  seller_contact: string;
+  seller_payment_instructions: string;
+  buyer_name: string;
+  buyer_billing_address: string;
+  buyer_contact_person: string;
+  buyer_phone: string;
+  buyer_email: string;
+  buyer_gstin: string;
+  ship_to_name?: string;
+  ship_to_address?: string;
+  notes: string;
+  subtotal: number;
+  discount_total: number;
+  taxable_total: number;
+  cgst_total: number;
+  sgst_total: number;
+  igst_total: number;
+  gst_total: number;
+  grand_total: number;
+  amount_paid: number;
+  issued_at: string | null;
+  archived_at?: string | null;
+  irn?: string;
+  ack_no?: string;
+  ack_date?: string;
+  signed_qr_code?: string;
+  created_at: string;
+  updated_at: string;
+  items: InvoiceLineItem[];
+  payments?: InvoicePayment[];
+  activities?: InvoiceActivity[];
+}
+
+export interface InvoiceFormInput {
+  customerId: string | null;
+  invoiceNumber: string;
+  invoiceDate: string;
+  paymentTerms: string;
+  dueDate: string;
+  ewayBillNumber: string;
+  vehicleNumber: string;
+  placeOfSupply: string;
+  currencyCode: string;
+  gstMode: GstMode;
+  shipToName?: string;
+  shipToAddress?: string;
+  notes: string;
+  items: Array<{
+    description: string;
+    hsnSac?: string;
+    quantity: number;
+    unitPrice: number;
+    discountAmount: number;
+    gstRate: number;
+  }>;
+}
+
+export interface SampleInvoiceRow {
+  id: string;
+  invoiceNumber: string;
+  customerName: string;
+  issueDate: string;
+  dueDate: string;
+  currencyCode: string;
+  totalAmount: number;
+  amountPaid: number;
+  status: InvoiceStatus;
+}
+
+export interface SampleDashboardSummary {
+  currencyCode: string;
+  outstandingTotal: number;
+  collectedThisMonth: number;
+  overdueCount: number;
+  draftCount: number;
+  recentInvoices: SampleInvoiceRow[];
+}
