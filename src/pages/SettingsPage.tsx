@@ -41,6 +41,7 @@ export function SettingsPage() {
   const [folders, setFolders] = useState<WorkDriveFolderOption[]>([]);
   const [loadingFolders, setLoadingFolders] = useState(false);
   const [selectedFolderId, setSelectedFolderId] = useState('');
+  const [manualFolderInput, setManualFolderInput] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudSuccess, setCloudSuccess] = useState<string | null>(null);
@@ -521,6 +522,36 @@ export function SettingsPage() {
                       </option>
                     )}
                   </select>
+                </div>
+
+                <div className="form-field">
+                  <label htmlFor="workdrive-manual-folder">
+                    Or paste Zoho WorkDrive Folder URL / ID
+                  </label>
+                  <div className="inline-input-row">
+                    <input
+                      id="workdrive-manual-folder"
+                      type="text"
+                      value={manualFolderInput}
+                      onChange={(e) => setManualFolderInput(e.target.value)}
+                      placeholder="https://workdrive.zoho.in/folder/xxxx or folder ID"
+                      disabled={cloudBusy}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={!manualFolderInput.trim() || cloudBusy}
+                      onClick={() => {
+                        const raw = manualFolderInput.trim();
+                        const match = raw.match(/\/folder\/([a-zA-Z0-9_-]+)/);
+                        const extracted = match ? match[1] : raw;
+                        setManualFolderInput('');
+                        void handleSaveFolder(extracted);
+                      }}
+                    >
+                      Use Folder
+                    </button>
+                  </div>
                 </div>
               </div>
             ) : (

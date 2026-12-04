@@ -322,8 +322,36 @@ export async function getValidWorkDriveSession(
   };
 }
 
+async function fetchChildFolders(
+  workdriveBase: string,
+  accessToken: string,
+  parentId: string,
+): Promise<Array<{ id: string; name: string }>> {
+  const res = await fetch(
+    `${workdriveBase}/workdrive/api/v1/files/${encodeURIComponent(parentId)}/files?filter%5Btype%5D=folder&page%5Blimit%5D=50`,
+    { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } },
+  );
+  if (!res.ok) return [];
+  const json = (await res.json()) as {
+    data?: Array<{ id?: string; attributes?: { name?: string } }>;
+  };
+  const out: Array<{ id: string; name: string }> = [];
+  for (const item of json?.data ?? []) {
+    if (item?.id && item?.attributes?.name) {
+      out.push({ id: item.id, name: item.attributes.name });
+    }
+  }
+  return out;
+}
+
 export async function listWorkDriveFolders(accessToken: string, workdriveBase: string) {
   const folders: Array<{ id: string; name: string; team_name?: string }> = [];
+  const seen = new Set<string>();
+  const addFolder = (id: string, name: string, team_name?: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    folders.push({ id, name, team_name });
+  };
 
   const meRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/me`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
@@ -334,35 +362,30 @@ export async function listWorkDriveFolders(accessToken: string, workdriveBase: s
     throw new Error('Unable to read Zoho WorkDrive user profile.');
   }
 
+  // 1. My Folders (privatespace can return either an array or single object)
   const privRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/${userId}/privatespace`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
   if (privRes.ok) {
-    const privJson = (await privRes.json()) as { data?: { id?: string } };
-    const privId = privJson?.data?.id;
+    const privJson = (await privRes.json()) as {
+      data?: { id?: string } | Array<{ id?: string }>;
+    };
+    const privNode = Array.isArray(privJson?.data) ? privJson.data[0] : privJson?.data;
+    const privId = privNode?.id;
     if (privId) {
-      folders.push({ id: privId, name: 'My Folders', team_name: 'Personal' });
-      const subRes = await fetch(
-        `${workdriveBase}/workdrive/api/v1/files/${privId}/files?filter%5Btype%5D=folder&page%5Blimit%5D=50`,
-        { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } },
-      );
-      if (subRes.ok) {
-        const subJson = (await subRes.json()) as {
-          data?: Array<{ id?: string; attributes?: { name?: string } }>;
-        };
-        for (const item of subJson?.data ?? []) {
-          if (item?.id && item?.attributes?.name) {
-            folders.push({
-              id: item.id,
-              name: item.attributes.name,
-              team_name: 'My Folders',
-            });
-          }
+      addFolder(privId, 'My Folders', 'Personal');
+      const level1 = await fetchChildFolders(workdriveBase, accessToken, privId);
+      for (const f1 of level1) {
+        addFolder(f1.id, f1.name, 'My Folders');
+        const level2 = await fetchChildFolders(workdriveBase, accessToken, f1.id);
+        for (const f2 of level2) {
+          addFolder(f2.id, `${f1.name} / ${f2.name}`, 'My Folders');
         }
       }
     }
   }
 
+  // 2. Team Folders + 2 levels of subfolders
   const teamsRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/${userId}/teams`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
@@ -384,11 +407,15 @@ export async function listWorkDriveFolders(accessToken: string, workdriveBase: s
         };
         for (const tf of tfJson?.data ?? []) {
           if (tf?.id && tf?.attributes?.name) {
-            folders.push({
-              id: tf.id,
-              name: tf.attributes.name,
-              team_name: teamName,
-            });
+            addFolder(tf.id, tf.attributes.name, teamName);
+            const sub1 = await fetchChildFolders(workdriveBase, accessToken, tf.id);
+            for (const s1 of sub1) {
+              addFolder(s1.id, `${tf.attributes.name} / ${s1.name}`, teamName);
+              const sub2 = await fetchChildFolders(workdriveBase, accessToken, s1.id);
+              for (const s2 of sub2) {
+                addFolder(s2.id, `${tf.attributes.name} / ${s1.name} / ${s2.name}`, teamName);
+              }
+            }
           }
         }
       }
