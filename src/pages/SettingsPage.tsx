@@ -1,6 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { AlertCircle, CheckCircle2, Cloud, FolderOpen, Link2, RefreshCw, Unlink } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  connectZohoWorkDrive,
+  disconnectZohoWorkDrive,
+  getZohoWorkDriveStatus,
+  listZohoWorkDriveFolders,
+  setZohoWorkDriveFolder,
+  ZOHO_DATA_CENTERS,
+} from '../services/cloudStorageService';
+import type { CloudConnectionStatus, WorkDriveFolderOption } from '../types/domain';
 
 export function SettingsPage() {
   const { isDevBypass, company, updateCompany } = useAuth();
@@ -14,6 +23,9 @@ export function SettingsPage() {
   const [qrCodeUrl, setQrCodeUrl] = useState(company?.qr_code_url ?? '');
   const [invoicePrefix, setInvoicePrefix] = useState(company?.invoice_prefix ?? 'INV-');
   const [invoicePadding, setInvoicePadding] = useState(company?.invoice_padding ?? 3);
+  const [gstRatesText, setGstRatesText] = useState(
+    (company?.gst_rates ?? [0, 5, 12, 18, 28]).join(', '),
+  );
   const [defaultCurrency, setDefaultCurrency] = useState(company?.default_currency ?? 'INR');
   const [paymentInstructions, setPaymentInstructions] = useState(
     company?.payment_instructions ?? '',
@@ -22,6 +34,110 @@ export function SettingsPage() {
   const [savingCompany, setSavingCompany] = useState(false);
   const [companyError, setCompanyError] = useState<string | null>(null);
   const [companySuccess, setCompanySuccess] = useState<string | null>(null);
+
+  const [workdriveStatus, setWorkdriveStatus] = useState<CloudConnectionStatus | null>(null);
+  const [loadingCloud, setLoadingCloud] = useState(true);
+  const [accountsDomain, setAccountsDomain] = useState('https://accounts.zoho.in');
+  const [folders, setFolders] = useState<WorkDriveFolderOption[]>([]);
+  const [loadingFolders, setLoadingFolders] = useState(false);
+  const [selectedFolderId, setSelectedFolderId] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudSuccess, setCloudSuccess] = useState<string | null>(null);
+
+  const loadFolders = useCallback(async () => {
+    setLoadingFolders(true);
+    try {
+      const list = await listZohoWorkDriveFolders();
+      setFolders(list);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Unable to load WorkDrive folders.');
+    } finally {
+      setLoadingFolders(false);
+    }
+  }, []);
+
+  const loadCloudConnections = useCallback(async () => {
+    setLoadingCloud(true);
+    setCloudError(null);
+    try {
+      const status = await getZohoWorkDriveStatus(isDevBypass);
+      setWorkdriveStatus(status);
+      if (status.accounts_domain) setAccountsDomain(status.accounts_domain);
+      if (status.folder_id) setSelectedFolderId(status.folder_id);
+      if (status.connected) {
+        void loadFolders();
+      } else {
+        setFolders([]);
+      }
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Unable to load Zoho WorkDrive status.');
+    } finally {
+      setLoadingCloud(false);
+    }
+  }, [isDevBypass, loadFolders]);
+
+  useEffect(() => {
+    void loadCloudConnections();
+  }, [loadCloudConnections]);
+
+  const handleConnectWorkDrive = async () => {
+    setCloudError(null);
+    setCloudSuccess(null);
+    setCloudBusy(true);
+    try {
+      await connectZohoWorkDrive(accountsDomain);
+      await loadCloudConnections();
+      setCloudSuccess('Zoho WorkDrive connected.');
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Unable to connect Zoho WorkDrive.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSaveFolder = async (folderId: string) => {
+    setSelectedFolderId(folderId);
+    if (!folderId) return;
+    const match = folders.find((f) => f.id === folderId);
+    const folderName = match
+      ? `${match.team_name ? `${match.team_name} / ` : ''}${match.name}`
+      : folderId;
+    setCloudError(null);
+    setCloudSuccess(null);
+    setCloudBusy(true);
+    try {
+      await setZohoWorkDriveFolder(folderId, folderName);
+      await loadCloudConnections();
+      setCloudSuccess(`Destination folder set to "${folderName}".`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Unable to save destination folder.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleDisconnectWorkDrive = async () => {
+    if (
+      !window.confirm(
+        'Disconnect Zoho WorkDrive? Existing uploaded invoice PDFs will stay in your WorkDrive.',
+      )
+    ) {
+      return;
+    }
+    setCloudError(null);
+    setCloudSuccess(null);
+    setCloudBusy(true);
+    try {
+      await disconnectZohoWorkDrive();
+      await loadCloudConnections();
+      setCloudSuccess('Zoho WorkDrive disconnected.');
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Unable to disconnect Zoho WorkDrive.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!company) return;
@@ -34,6 +150,7 @@ export function SettingsPage() {
     setQrCodeUrl(company.qr_code_url ?? '');
     setInvoicePrefix(company.invoice_prefix ?? 'INV-');
     setInvoicePadding(company.invoice_padding ?? 3);
+    setGstRatesText((company.gst_rates ?? [0, 5, 12, 18, 28]).join(', '));
     setDefaultCurrency(company.default_currency);
     setPaymentInstructions(company.payment_instructions);
   }, [company]);
@@ -55,6 +172,24 @@ export function SettingsPage() {
       return;
     }
 
+    const parsedGstRates = Array.from(
+      new Set(
+        gstRatesText
+          .split(',')
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0)
+          .map((part) => Number(part)),
+      ),
+    ).sort((a, b) => a - b);
+
+    if (
+      parsedGstRates.length === 0 ||
+      parsedGstRates.some((rate) => !Number.isFinite(rate) || rate < 0 || rate > 100)
+    ) {
+      setCompanyError('Enter valid GST rates between 0 and 100 (e.g. 0, 5, 12, 18, 28).');
+      return;
+    }
+
     setSavingCompany(true);
     const result = await updateCompany({
       name,
@@ -66,6 +201,7 @@ export function SettingsPage() {
       qrCodeUrl,
       invoicePrefix,
       invoicePadding,
+      gstRates: parsedGstRates,
       defaultCurrency: currency,
       paymentInstructions,
     });
@@ -252,6 +388,22 @@ export function SettingsPage() {
               </div>
 
               <div className="form-field">
+                <label htmlFor="settings-gst-rates">Configured GST Rates (%)</label>
+                <input
+                  id="settings-gst-rates"
+                  type="text"
+                  value={gstRatesText}
+                  onChange={(e) => setGstRatesText(e.target.value)}
+                  placeholder="e.g. 0, 5, 12, 18, 28"
+                  disabled={savingCompany}
+                />
+                <span className="field-hint">
+                  Comma-separated GST slabs shown in the invoice Line Items dropdown (include 0 for
+                  nil/exempt). Changing these only affects future invoices.
+                </span>
+              </div>
+
+              <div className="form-field">
                 <label htmlFor="settings-payment">Payment Instructions</label>
                 <textarea
                   id="settings-payment"
@@ -268,6 +420,132 @@ export function SettingsPage() {
                   </button>
                 </div>
             </form>
+          </div>
+        </section>
+
+        <section className="card settings-card">
+          <div className="table-card-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Cloud size={16} aria-hidden="true" />
+              <h3>Zoho WorkDrive Backup</h3>
+            </div>
+          </div>
+
+          <div className="card-body form-stack">
+            <p className="page-subtitle" style={{ margin: 0 }}>
+              Connect your Zoho WorkDrive account and choose the destination folder for issued
+              invoice PDFs. OAuth tokens are stored and refreshed only on the server.
+            </p>
+
+            {isDevBypass && (
+              <div className="alert-box alert-warning" style={{ margin: 0 }}>
+                <div>Sign in with Supabase Auth to connect Zoho WorkDrive.</div>
+              </div>
+            )}
+
+            {cloudError && (
+              <div className="alert-box alert-danger" role="alert">
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <div>{cloudError}</div>
+              </div>
+            )}
+
+            {cloudSuccess && (
+              <div className="alert-box alert-success" role="status">
+                <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <div>{cloudSuccess}</div>
+              </div>
+            )}
+
+            {loadingCloud ? (
+              <p className="page-subtitle">Checking Zoho WorkDrive connection...</p>
+            ) : workdriveStatus?.connected ? (
+              <div className="form-stack" style={{ gap: 14 }}>
+                <div className="member-row" style={{ padding: 0, border: 'none' }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>Connected to Zoho WorkDrive</div>
+                    <div className="page-subtitle">
+                      {workdriveStatus.account_label || 'Connected account'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-danger-text"
+                    onClick={() => void handleDisconnectWorkDrive()}
+                    disabled={isDevBypass || cloudBusy}
+                  >
+                    <Unlink size={14} aria-hidden="true" />
+                    <span>{cloudBusy ? 'Working...' : 'Disconnect'}</span>
+                  </button>
+                </div>
+
+                <div className="form-field">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <label htmlFor="workdrive-folder-select" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <FolderOpen size={14} aria-hidden="true" />
+                      <span>Destination Folder</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void loadFolders()}
+                      disabled={loadingFolders || cloudBusy}
+                    >
+                      <RefreshCw size={13} aria-hidden="true" />
+                      <span>{loadingFolders ? 'Loading...' : 'Refresh Folders'}</span>
+                    </button>
+                  </div>
+                  <select
+                    id="workdrive-folder-select"
+                    value={selectedFolderId}
+                    onChange={(e) => void handleSaveFolder(e.target.value)}
+                    disabled={loadingFolders || cloudBusy}
+                  >
+                    <option value="">Select a Zoho WorkDrive folder...</option>
+                    {folders.map((folder) => (
+                      <option key={folder.id} value={folder.id}>
+                        {folder.team_name ? `${folder.team_name} / ` : ''}
+                        {folder.name}
+                      </option>
+                    ))}
+                    {selectedFolderId && !folders.some((f) => f.id === selectedFolderId) && (
+                      <option value={selectedFolderId}>
+                        {workdriveStatus.folder_name || selectedFolderId}
+                      </option>
+                    )}
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="form-stack" style={{ gap: 12 }}>
+                <div className="form-field">
+                  <label htmlFor="settings-zoho-dc">Zoho Data Center</label>
+                  <select
+                    id="settings-zoho-dc"
+                    value={accountsDomain}
+                    onChange={(e) => setAccountsDomain(e.target.value)}
+                    disabled={isDevBypass || cloudBusy}
+                  >
+                    {ZOHO_DATA_CENTERS.map((dc) => (
+                      <option key={dc.value} value={dc.value}>
+                        {dc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => void handleConnectWorkDrive()}
+                    disabled={isDevBypass || cloudBusy}
+                  >
+                    <Link2 size={15} aria-hidden="true" />
+                    <span>{cloudBusy ? 'Connecting...' : 'Connect Zoho WorkDrive'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </section>
       </div>

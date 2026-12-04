@@ -4,6 +4,7 @@
 
 export interface CompanyProfile {
   id: string;
+  owner_id?: string;
   name: string;
   address: string;
   contact_email: string;
@@ -13,6 +14,7 @@ export interface CompanyProfile {
   qr_code_url?: string;
   invoice_prefix?: string;
   invoice_padding?: number;
+  gst_rates?: number[];
   default_currency: string;
   payment_instructions: string;
   created_at: string;
@@ -29,6 +31,7 @@ export interface CompanyFormInput {
   qrCodeUrl?: string;
   invoicePrefix?: string;
   invoicePadding?: number;
+  gstRates?: number[];
   defaultCurrency: string;
   paymentInstructions: string;
 }
@@ -56,6 +59,26 @@ export interface CustomerFormInput {
 }
 
 export type GstMode = 'none' | 'cgst_sgst' | 'igst';
+
+export type CloudProvider = 'zoho_workdrive';
+
+export type CloudUploadStatus = 'none' | 'pending' | 'uploaded' | 'failed';
+
+export interface CloudConnectionStatus {
+  provider: CloudProvider;
+  connected: boolean;
+  account_label: string;
+  accounts_domain: string;
+  folder_id: string;
+  folder_name: string;
+  updated_at: string | null;
+}
+
+export interface WorkDriveFolderOption {
+  id: string;
+  name: string;
+  team_name?: string;
+}
 
 export type InvoiceStatus =
   | 'draft'
@@ -149,6 +172,14 @@ export interface Invoice {
   amount_paid: number;
   issued_at: string | null;
   archived_at?: string | null;
+  cloud_provider?: CloudProvider | null;
+  cloud_file_id?: string;
+  cloud_file_url?: string;
+  cloud_folder_id?: string;
+  cloud_folder_name?: string;
+  cloud_upload_status?: CloudUploadStatus;
+  cloud_upload_error?: string;
+  cloud_uploaded_at?: string | null;
   irn?: string;
   ack_no?: string;
   ack_date?: string;
@@ -180,6 +211,8 @@ export interface InvoiceFormInput {
     quantity: number;
     unitPrice: number;
     discountAmount: number;
+    discountType?: 'amount' | 'percent';
+    discountValue?: number;
     gstRate: number;
   }>;
 }

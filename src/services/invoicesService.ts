@@ -216,16 +216,19 @@ export async function listInvoices(
     supabase
       .from('invoice_items')
       .select('*')
+      .eq('company_id', companyId)
       .in('invoice_id', invoiceIds)
       .order('sort_order', { ascending: true }),
     supabase
       .from('invoice_payments')
       .select('*')
+      .eq('company_id', companyId)
       .in('invoice_id', invoiceIds)
       .order('payment_date', { ascending: false }),
     supabase
       .from('invoice_activities')
       .select('*')
+      .eq('company_id', companyId)
       .in('invoice_id', invoiceIds)
       .order('created_at', { ascending: false }),
   ]);

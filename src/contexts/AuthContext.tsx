@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -47,6 +48,7 @@ const DEFAULT_DEV_COMPANY: CompanyProfile = {
   qr_code_url: '',
   invoice_prefix: 'INV-',
   invoice_padding: 3,
+  gst_rates: [0, 5, 12, 18, 28],
   default_currency: 'INR',
   payment_instructions: '',
   created_at: new Date(0).toISOString(),
@@ -83,11 +85,32 @@ function formatSupabaseError(err: unknown): string {
       base.includes('Could not find the table') ||
       base.includes('Could not find the function')
     ) {
-      return `${base} (Verify that Supabase migrations 0001–0010 have been applied in the SQL Editor.)`;
+      return `${base} (Verify that Supabase migrations 0001–0012 have been applied in the SQL Editor.)`;
     }
     return code ? `[${code}] ${base}` : base;
   }
   return 'Unable to load company profile from Supabase.';
+}
+
+function isAuthSessionInvalidError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const record = err as { status?: number; code?: string; message?: string };
+  if (record.status === 401 || record.status === 403) return true;
+
+  const code = typeof record.code === 'string' ? record.code.toLowerCase() : '';
+  if (code === 'user_not_found' || code === 'session_not_found' || code === 'bad_jwt') {
+    return true;
+  }
+
+  const msg = typeof record.message === 'string' ? record.message.toLowerCase() : '';
+  return (
+    msg.includes('user from sub claim in jwt does not exist') ||
+    msg.includes('user does not exist') ||
+    msg.includes('session not found') ||
+    msg.includes('invalid jwt') ||
+    msg.includes('jwt expired') ||
+    msg.includes('refresh token not found')
+  );
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -103,55 +126,130 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const loadCompanyForSession = useCallback(async (activeSession: Session | null) => {
-    if (!AUTH_ENABLED) {
-      setCompany(readDevCompany());
-      setErrorMessage(null);
-      setStatus('ready');
-      return;
-    }
+  const lastUserCheckRef = useRef<number>(0);
+  const loadedUserIdRef = useRef<string | null>(null);
+  const loadedCompanyRef = useRef<CompanyProfile | null>(null);
+  loadedCompanyRef.current = company;
 
+  const forceLocalSignOut = useCallback(async () => {
     const supabase = getSupabaseClient();
-    if (!supabase) {
-      setStatus('unconfigured');
-      return;
+    if (supabase) {
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore signOut errors when local session is already invalid
+      }
     }
-
-    if (!activeSession?.user) {
-      setCompany(null);
-      setErrorMessage(null);
-      setStatus('unauthenticated');
-      return;
-    }
-
-    setStatus('loading');
+    loadedUserIdRef.current = null;
+    setSession(null);
+    setCompany(null);
     setErrorMessage(null);
+    setStatus('unauthenticated');
+  }, []);
 
-    try {
-      const { data: companyRow, error: companyError } = await supabase
-        .from('companies')
-        .select('*')
-        .order('created_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
+  const verifyActiveUser = useCallback(
+    async (accessToken?: string): Promise<boolean> => {
+      if (!AUTH_ENABLED) return true;
+      const supabase = getSupabaseClient();
+      if (!supabase) return false;
 
-      if (companyError) {
-        throw companyError;
+      lastUserCheckRef.current = Date.now();
+      const { data, error } = accessToken
+        ? await supabase.auth.getUser(accessToken)
+        : await supabase.auth.getUser();
+
+      if (error) {
+        if (isAuthSessionInvalidError(error)) {
+          await forceLocalSignOut();
+          return false;
+        }
+        throw error;
       }
 
-      if (companyRow) {
-        setCompany(companyRow as CompanyProfile);
+      if (!data.user) {
+        await forceLocalSignOut();
+        return false;
+      }
+
+      return true;
+    },
+    [forceLocalSignOut],
+  );
+
+  const loadCompanyForSession = useCallback(
+    async (activeSession: Session | null) => {
+      if (!AUTH_ENABLED) {
+        setCompany(readDevCompany());
+        setErrorMessage(null);
         setStatus('ready');
         return;
       }
 
-      setCompany(null);
-      setStatus('needs_company_setup');
-    } catch (err) {
-      setErrorMessage(formatSupabaseError(err));
-      setStatus('error');
-    }
-  }, []);
+      const supabase = getSupabaseClient();
+      if (!supabase) {
+        setStatus('unconfigured');
+        return;
+      }
+
+      if (!activeSession?.user) {
+        loadedUserIdRef.current = null;
+        setCompany(null);
+        setErrorMessage(null);
+        setStatus('unauthenticated');
+        return;
+      }
+
+      const isSameActiveUser =
+        loadedUserIdRef.current === activeSession.user.id &&
+        loadedCompanyRef.current !== null;
+
+      if (!isSameActiveUser) {
+        setStatus('loading');
+      }
+      setErrorMessage(null);
+
+      try {
+        const isValid = await verifyActiveUser(activeSession.access_token);
+        if (!isValid) return;
+
+        const { data: companyRow, error: companyError } = await supabase
+          .from('companies')
+          .select('*')
+          .eq('owner_id', activeSession.user.id)
+          .maybeSingle();
+
+        if (companyError) {
+          if (isAuthSessionInvalidError(companyError)) {
+            await forceLocalSignOut();
+            return;
+          }
+          throw companyError;
+        }
+
+        if (companyRow) {
+          loadedUserIdRef.current = activeSession.user.id;
+          setCompany(companyRow as CompanyProfile);
+          setStatus('ready');
+          return;
+        }
+
+        loadedUserIdRef.current = activeSession.user.id;
+        setCompany(null);
+        setStatus('needs_company_setup');
+      } catch (err) {
+        if (isAuthSessionInvalidError(err)) {
+          await forceLocalSignOut();
+          return;
+        }
+        if (isSameActiveUser) {
+          return;
+        }
+        setErrorMessage(formatSupabaseError(err));
+        setStatus('error');
+      }
+    },
+    [forceLocalSignOut, verifyActiveUser],
+  );
 
   useEffect(() => {
     if (!AUTH_ENABLED) {
@@ -199,6 +297,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       subscription.unsubscribe();
     };
   }, [loadCompanyForSession]);
+
+  // Periodically and on tab focus verify the user still exists in Supabase Auth,
+  // so deleted/revoked users are logged off immediately instead of using a cached JWT.
+  useEffect(() => {
+    if (!AUTH_ENABLED || !session?.user) return;
+    if (status !== 'ready' && status !== 'needs_company_setup') return;
+
+    const checkUser = () => {
+      if (Date.now() - lastUserCheckRef.current < 15_000) return;
+      void verifyActiveUser().catch(() => {
+        // Ignore transient network errors during background checks
+      });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkUser();
+      }
+    };
+
+    window.addEventListener('focus', checkUser);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(checkUser, 60_000);
+
+    return () => {
+      window.removeEventListener('focus', checkUser);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [session?.user, status, verifyActiveUser]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     if (!AUTH_ENABLED) {
@@ -285,6 +413,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           qr_code_url: (input.qrCodeUrl ?? '').trim(),
           invoice_prefix: input.invoicePrefix ?? 'INV-',
           invoice_padding: Math.min(8, Math.max(1, Number(input.invoicePadding) || 3)),
+          gst_rates: input.gstRates ?? company?.gst_rates ?? [0, 5, 12, 18, 28],
           default_currency: input.defaultCurrency.trim().toUpperCase(),
           payment_instructions: input.paymentInstructions.trim(),
           updated_at: new Date().toISOString(),
@@ -311,10 +440,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           qr_code_url: (input.qrCodeUrl ?? '').trim(),
           invoice_prefix: input.invoicePrefix ?? 'INV-',
           invoice_padding: Math.min(8, Math.max(1, Number(input.invoicePadding) || 3)),
+          gst_rates: input.gstRates ?? company?.gst_rates ?? [0, 5, 12, 18, 28],
           default_currency: input.defaultCurrency.trim().toUpperCase(),
           payment_instructions: input.paymentInstructions.trim(),
         })
         .eq('id', company.id)
+        .eq('owner_id', session?.user?.id ?? company.owner_id ?? '')
         .select('*')
         .single();
 

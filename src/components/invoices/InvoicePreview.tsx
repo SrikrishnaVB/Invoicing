@@ -4,22 +4,33 @@ import {
   Archive,
   ArrowLeft,
   Ban,
+  CheckCircle2,
   Clock,
+  Cloud,
+  CloudOff,
   CreditCard,
   Download,
   Edit3,
+  ExternalLink,
   Printer,
+  RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { INVOICE_STATUS_LABELS } from '../../data/sampleDashboard';
-import type { Invoice } from '../../types/domain';
+import type { CloudProvider, Invoice } from '../../types/domain';
 import { amountInWords, formatCurrency } from '../../utils/currency';
 import { downloadInvoicePdf, printInvoicePdf } from '../../utils/invoicePdf';
 import { getRemainingBalance } from '../../utils/invoiceTotals';
 
 interface InvoicePreviewProps {
   invoice: Invoice;
+  pendingUploadProvider?: CloudProvider | null;
+  onUploadCloud?: (
+    sheetEl: HTMLElement,
+    invoice: Invoice,
+    provider: CloudProvider,
+  ) => Promise<void>;
   onBack: () => void;
   onEditDraft?: (invoice: Invoice) => void;
   onEditIssued?: (invoice: Invoice) => void;
@@ -32,6 +43,8 @@ interface InvoicePreviewProps {
 
 export function InvoicePreview({
   invoice,
+  pendingUploadProvider,
+  onUploadCloud,
   onBack,
   onEditDraft,
   onEditIssued,
@@ -44,7 +57,32 @@ export function InvoicePreview({
   const sheetRef = useRef<HTMLElement | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
+  const [uploadingCloud, setUploadingCloud] = useState(false);
   const [officialQrDataUrl, setOfficialQrDataUrl] = useState<string>('');
+  const triggeredAutoUploadRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingUploadProvider || !onUploadCloud || !sheetRef.current) return;
+    const key = `${invoice.id}:${pendingUploadProvider}`;
+    if (triggeredAutoUploadRef.current === key) return;
+    triggeredAutoUploadRef.current = key;
+
+    const el = sheetRef.current;
+    setUploadingCloud(true);
+    void onUploadCloud(el, invoice, pendingUploadProvider).finally(() => {
+      setUploadingCloud(false);
+    });
+  }, [pendingUploadProvider, onUploadCloud, invoice]);
+
+  const handleUploadAction = async () => {
+    if (!sheetRef.current || !onUploadCloud || uploadingCloud) return;
+    setUploadingCloud(true);
+    try {
+      await onUploadCloud(sheetRef.current, invoice, 'zoho_workdrive');
+    } finally {
+      setUploadingCloud(false);
+    }
+  };
 
   const hasOfficialIrp = Boolean(invoice.irn?.trim() && invoice.signed_qr_code?.trim());
 
@@ -200,6 +238,25 @@ export function InvoicePreview({
               <span>Delete Permanently</span>
             </button>
           )}
+          {invoice.status !== 'draft' && invoice.status !== 'cancelled' && onUploadCloud && (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => void handleUploadAction()}
+              disabled={downloadingPdf || printingPdf || uploadingCloud}
+            >
+              <Cloud size={15} aria-hidden="true" />
+              <span>
+                {uploadingCloud
+                  ? 'Uploading...'
+                  : invoice.cloud_upload_status === 'uploaded'
+                    ? 'Upload latest PDF'
+                    : invoice.cloud_upload_status === 'failed'
+                      ? 'Retry WorkDrive Upload'
+                      : 'Upload to Zoho WorkDrive'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-primary"
@@ -220,6 +277,87 @@ export function InvoicePreview({
           </button>
         </div>
       </div>
+
+      {(uploadingCloud ||
+        invoice.cloud_upload_status === 'uploaded' ||
+        invoice.cloud_upload_status === 'failed') && (
+        <div
+          className={`alert-box no-print ${
+            uploadingCloud
+              ? 'alert-warning'
+              : invoice.cloud_upload_status === 'uploaded'
+                ? 'alert-success'
+                : 'alert-danger'
+          }`}
+          role="status"
+          style={{ marginBottom: 16 }}
+        >
+          {uploadingCloud ? (
+            <Cloud size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          ) : invoice.cloud_upload_status === 'uploaded' ? (
+            <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          ) : (
+            <CloudOff size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, width: '100%' }}>
+            <div>
+              {uploadingCloud ? (
+                <span>
+                  Uploading final PDF copy to <strong>Zoho WorkDrive</strong>...
+                </span>
+              ) : invoice.cloud_upload_status === 'uploaded' ? (
+                <span>
+                  PDF copy uploaded to <strong>Zoho WorkDrive</strong>
+                  {invoice.cloud_folder_name ? ` (${invoice.cloud_folder_name})` : ''}
+                  {invoice.cloud_uploaded_at
+                    ? ` · ${new Date(invoice.cloud_uploaded_at).toLocaleString()}`
+                    : ''}
+                </span>
+              ) : (
+                <span>
+                  <strong>Zoho WorkDrive upload failed</strong>
+                  {invoice.cloud_upload_error ? `: ${invoice.cloud_upload_error}` : ''}
+                </span>
+              )}
+            </div>
+            <div className="button-row">
+              {!uploadingCloud &&
+                invoice.cloud_upload_status === 'uploaded' &&
+                invoice.cloud_file_url && (
+                  <a
+                    href={invoice.cloud_file_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn btn-ghost btn-sm"
+                  >
+                    <ExternalLink size={14} aria-hidden="true" />
+                    <span>Open in Zoho WorkDrive</span>
+                  </a>
+                )}
+              {!uploadingCloud && invoice.cloud_upload_status === 'uploaded' && onUploadCloud && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void handleUploadAction()}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Upload latest PDF</span>
+                </button>
+              )}
+              {!uploadingCloud && invoice.cloud_upload_status === 'failed' && onUploadCloud && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void handleUploadAction()}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Retry Upload</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <article ref={sheetRef} className="a4-invoice-sheet">
         <table className="a4-print-shell">
@@ -463,7 +601,7 @@ export function InvoicePreview({
 
                         <div className="a4-bottom-block">
                           <div className="a4-box-heading">Bank &amp; Payment Details</div>
-                          <p className="a4-text-line">
+                          <p className="a4-text-line a4-bank-details">
                             {invoice.seller_payment_instructions || '—'}
                           </p>
                         </div>

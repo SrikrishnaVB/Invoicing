@@ -1,9 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { AlertCircle, Lock, Receipt } from 'lucide-react';
+import { AlertCircle, Lock, Moon, Sun } from 'lucide-react';
+import { BrandLogo } from '../components/layout/BrandLogo';
 import { useAuth } from '../contexts/AuthContext';
+import { useTheme } from '../contexts/ThemeContext';
 
 export function SignInPage() {
   const { signIn } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -30,11 +33,21 @@ export function SignInPage() {
   return (
     <div className="auth-shell">
       <div className="card auth-card">
-        <div className="auth-brand">
-          <span className="brand-icon" aria-hidden="true">
-            <Receipt size={18} />
-          </span>
-          <span>Ledgerly</span>
+        <div className="auth-header-row">
+          <BrandLogo />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {theme === 'dark' ? (
+              <Sun size={15} aria-hidden="true" />
+            ) : (
+              <Moon size={15} aria-hidden="true" />
+            )}
+            <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+          </button>
         </div>
 
         <h1 className="auth-title">Staff Sign In</h1>

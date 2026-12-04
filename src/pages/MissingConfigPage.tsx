@@ -1,14 +1,12 @@
-import { AlertCircle, Receipt } from 'lucide-react';
+import { AlertCircle } from 'lucide-react';
+import { BrandLogo } from '../components/layout/BrandLogo';
 
 export function MissingConfigPage() {
   return (
     <div className="auth-shell">
       <div className="card auth-card">
         <div className="auth-brand">
-          <span className="brand-icon" aria-hidden="true">
-            <Receipt size={18} />
-          </span>
-          <span>Ledgerly</span>
+          <BrandLogo />
         </div>
 
         <div className="alert-box alert-warning" role="alert">

@@ -1,8 +1,10 @@
 import { useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
-import { LogOut, Menu, Receipt, X } from 'lucide-react';
+import { LogOut, Menu, Moon, Sun, X } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import { NAV_ITEMS } from './navItems';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTheme } from '../../contexts/ThemeContext';
 
 interface AppShellProps {
   children: ReactNode;
@@ -12,6 +14,7 @@ export function AppShell({ children }: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const location = useLocation();
   const { isDevBypass, company, user, signOut } = useAuth();
+  const { theme, toggleTheme } = useTheme();
 
   const activeNav = NAV_ITEMS.find((item) => item.path === location.pathname);
   const pageTitle = activeNav?.label ?? 'Invoicing';
@@ -28,15 +31,7 @@ export function AppShell({ children }: AppShellProps) {
 
       <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Primary navigation">
         <div className="sidebar-brand">
-          <div className="brand-mark">
-            <span className="brand-icon" aria-hidden="true">
-              <Receipt size={18} />
-            </span>
-            <div className="brand-text-group">
-              <span>Ledgerly</span>
-              {company && <span className="brand-company">{company.name}</span>}
-            </div>
-          </div>
+          <BrandLogo subtitle={company?.name} />
           <button
             type="button"
             className="sidebar-close-btn"
@@ -89,10 +84,27 @@ export function AppShell({ children }: AppShellProps) {
             >
               <Menu size={18} />
             </button>
+            <span className="topbar-mobile-brand">
+              <BrandLogo compact />
+            </span>
             <h1 className="topbar-title">{pageTitle}</h1>
           </div>
 
           <div className="topbar-right">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={toggleTheme}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? (
+                <Sun size={15} aria-hidden="true" />
+              ) : (
+                <Moon size={15} aria-hidden="true" />
+              )}
+              <span className="hide-on-xs">{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
             {isDevBypass ? (
               <>
                 <span className="phase-chip">Dev Only · Auth Off</span>

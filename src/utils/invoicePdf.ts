@@ -198,6 +198,11 @@ export async function buildInvoicePdf(sourceElement: HTMLElement): Promise<jsPDF
   }
 }
 
+export async function buildInvoicePdfBlob(sourceElement: HTMLElement): Promise<Blob> {
+  const pdf = await buildInvoicePdf(sourceElement);
+  return pdf.output('blob');
+}
+
 export async function downloadInvoicePdf(
   sourceElement: HTMLElement,
   invoiceNumber: string,

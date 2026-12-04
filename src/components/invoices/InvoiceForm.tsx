@@ -1,5 +1,16 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { AlertCircle, ArrowLeft, Plus, Send, Save, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  CheckCircle2,
+  CloudOff,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Send,
+  Save,
+  Trash2,
+} from 'lucide-react';
 import type {
   CompanyProfile,
   Customer,
@@ -8,17 +19,31 @@ import type {
   InvoiceFormInput,
 } from '../../types/domain';
 import { formatCurrency } from '../../utils/currency';
+import {
+  clearDraftBackup,
+  readDraftBackup,
+  writeDraftBackup,
+} from '../../utils/draftBackup';
 import { calculateInvoiceTotals } from '../../utils/invoiceTotals';
 
+type SyncStatus = 'idle' | 'saving' | 'saved' | 'error' | 'local_only';
+
 interface InvoiceFormProps {
+  userId: string;
   company: CompanyProfile;
   customers: Customer[];
   initialInvoice?: Invoice | null;
   suggestedInvoiceNumber: string;
+  onAutosaveDraft?: (
+    draftId: string | null,
+    input: InvoiceFormInput,
+    customer: Customer | null,
+  ) => Promise<Invoice>;
   onSave: (
     input: InvoiceFormInput,
     customer: Customer | null,
     status: 'draft' | 'sent',
+    autosavedDraftId: string | null,
   ) => Promise<void>;
   onCancel: () => void;
 }
@@ -27,57 +52,228 @@ function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+interface LineItemRowState {
+  id: string;
+  description: string;
+  hsnSac: string;
+  quantity: string;
+  unitPrice: string;
+  discountValue: string;
+  discountType: 'amount' | 'percent';
+  gstRate: string;
+  isCustomGst?: boolean;
+}
+
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function createEmptyLineItemRow(): LineItemRowState {
+  return {
+    id: crypto.randomUUID(),
+    description: '',
+    hsnSac: '',
+    quantity: '1',
+    unitPrice: '',
+    discountValue: '',
+    discountType: 'amount',
+    gstRate: '',
+  };
+}
+
+function formItemToRow(item: InvoiceFormInput['items'][number]): LineItemRowState {
+  const qty = Number(item.quantity);
+  const price = Number(item.unitPrice);
+  const discountType = item.discountType === 'percent' ? 'percent' : 'amount';
+  const discountRaw =
+    discountType === 'percent'
+      ? Number(item.discountValue ?? 0)
+      : Number(item.discountAmount ?? 0);
+  const hasSavedContent = item.description.trim().length > 0;
+
+  return {
+    id: crypto.randomUUID(),
+    description: item.description,
+    hsnSac: item.hsnSac ?? '',
+    quantity: Number.isFinite(qty) && qty >= 0 ? String(qty) : '1',
+    unitPrice: price > 0 || (hasSavedContent && price === 0) ? String(price) : '',
+    discountValue: discountRaw > 0 ? String(discountRaw) : '',
+    discountType,
+    gstRate:
+      item.gstRate > 0 || (hasSavedContent && item.gstRate === 0) ? String(item.gstRate) : '',
+  };
+}
+
+function rowToFormItem(
+  row: LineItemRowState,
+  gstMode: GstMode,
+): InvoiceFormInput['items'][number] {
+  const quantity = Math.max(0, Number(row.quantity) || 0);
+  const unitPrice = Math.max(0, Number(row.unitPrice) || 0);
+  const gross = round2(quantity * unitPrice);
+  const rawDiscount = Math.max(0, Number(row.discountValue) || 0);
+  const discountAmount =
+    row.discountType === 'percent'
+      ? Math.min(gross, round2((gross * Math.min(100, rawDiscount)) / 100))
+      : Math.min(gross, rawDiscount);
+
+  return {
+    description: row.description,
+    hsnSac: row.hsnSac,
+    quantity,
+    unitPrice,
+    discountAmount,
+    discountType: row.discountType,
+    discountValue: rawDiscount,
+    gstRate: gstMode === 'none' ? 0 : Math.max(0, Number(row.gstRate) || 0),
+  };
+}
+
+function hasLineItemData(row: LineItemRowState): boolean {
+  return Boolean(
+    row.description.trim() ||
+      row.hsnSac.trim() ||
+      row.unitPrice.trim() ||
+      row.discountValue.trim() ||
+      row.gstRate.trim() ||
+      (row.quantity.trim() !== '' && row.quantity.trim() !== '1'),
+  );
+}
+
+function sanitizeNonNegativeInput(raw: string): string {
+  if (raw === '') return '';
+  const cleaned = raw.replace(/-/g, '');
+  const parsed = Number(cleaned);
+  if (Number.isNaN(parsed) || parsed < 0) return '';
+  return cleaned;
+}
+
+function blockNegativeNumericKeys(event: React.KeyboardEvent<HTMLInputElement>): void {
+  if (event.key === '-' || event.key === 'e' || event.key === 'E' || event.key === '+') {
+    event.preventDefault();
+  }
+}
+
 export function InvoiceForm({
+  userId,
   company,
   customers,
   initialInvoice,
   suggestedInvoiceNumber,
+  onAutosaveDraft,
   onSave,
   onCancel,
 }: InvoiceFormProps) {
   const defaultCurrency = initialInvoice?.currency_code || company.default_currency || 'INR';
   const isIssuedEdit = Boolean(initialInvoice && initialInvoice.status !== 'draft');
   const existingPaid = Number(initialInvoice?.amount_paid ?? 0);
+  const draftKey = initialInvoice?.id ?? 'new';
 
-  const [customerId, setCustomerId] = useState<string>(initialInvoice?.customer_id ?? '');
-  const [invoiceNumber, setInvoiceNumber] = useState(
-    initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
+  const restoredBackup = useMemo(() => {
+    const backup = readDraftBackup(userId, company.id, draftKey);
+    if (!backup) return null;
+    if (!initialInvoice) return backup;
+    const backupTs = Date.parse(backup.updatedAt) || 0;
+    const remoteTs = Date.parse(initialInvoice.updated_at) || 0;
+    return backupTs > remoteTs ? backup : null;
+  }, [userId, company.id, draftKey, initialInvoice]);
+
+  const [customerId, setCustomerId] = useState<string>(
+    restoredBackup?.customerId ?? initialInvoice?.customer_id ?? '',
   );
-  const [invoiceDate, setInvoiceDate] = useState(initialInvoice?.invoice_date ?? todayIso());
-  const [paymentTerms, setPaymentTerms] = useState(initialInvoice?.payment_terms ?? 'Net 15');
-  const [dueDate, setDueDate] = useState(initialInvoice?.due_date ?? todayIso());
-  const [ewayBillNumber, setEwayBillNumber] = useState(initialInvoice?.eway_bill_number ?? '');
-  const [vehicleNumber, setVehicleNumber] = useState(initialInvoice?.vehicle_number ?? '');
-  const [placeOfSupply, setPlaceOfSupply] = useState(initialInvoice?.place_of_supply ?? '');
-  const [gstMode, setGstMode] = useState<GstMode>(initialInvoice?.gst_mode ?? 'cgst_sgst');
-  const [shipToName, setShipToName] = useState(initialInvoice?.ship_to_name ?? '');
-  const [shipToAddress, setShipToAddress] = useState(initialInvoice?.ship_to_address ?? '');
-  const [notes, setNotes] = useState(initialInvoice?.notes ?? '');
+  const [invoiceNumber, setInvoiceNumber] = useState(
+    restoredBackup?.invoiceNumber ?? initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
+  );
+  const [invoiceDate, setInvoiceDate] = useState(
+    restoredBackup?.invoiceDate ?? initialInvoice?.invoice_date ?? todayIso(),
+  );
+  const [paymentTerms, setPaymentTerms] = useState(
+    restoredBackup?.paymentTerms ?? initialInvoice?.payment_terms ?? 'Net 15',
+  );
+  const [dueDate, setDueDate] = useState(
+    restoredBackup?.dueDate ?? initialInvoice?.due_date ?? todayIso(),
+  );
+  const [ewayBillNumber, setEwayBillNumber] = useState(
+    restoredBackup?.ewayBillNumber ?? initialInvoice?.eway_bill_number ?? '',
+  );
+  const [vehicleNumber, setVehicleNumber] = useState(
+    restoredBackup?.vehicleNumber ?? initialInvoice?.vehicle_number ?? '',
+  );
+  const [placeOfSupply, setPlaceOfSupply] = useState(
+    restoredBackup?.placeOfSupply ?? initialInvoice?.place_of_supply ?? '',
+  );
+  const [gstMode, setGstMode] = useState<GstMode>(
+    restoredBackup?.gstMode ?? initialInvoice?.gst_mode ?? 'cgst_sgst',
+  );
+  const [shipToName, setShipToName] = useState(
+    restoredBackup?.shipToName ?? initialInvoice?.ship_to_name ?? '',
+  );
+  const [shipToAddress, setShipToAddress] = useState(
+    restoredBackup?.shipToAddress ?? initialInvoice?.ship_to_address ?? '',
+  );
+  const [notes, setNotes] = useState(restoredBackup?.notes ?? initialInvoice?.notes ?? '');
 
-  const [items, setItems] = useState<InvoiceFormInput['items']>(() =>
-    initialInvoice && initialInvoice.items.length > 0
-      ? initialInvoice.items.map((item) => ({
-          description: item.description,
-          hsnSac: item.hsn_sac ?? '',
-          quantity: item.quantity,
-          unitPrice: item.unit_price,
-          discountAmount: item.discount_amount,
-          gstRate: item.gst_rate,
-        }))
-      : [
-          {
-            description: '',
-            hsnSac: '',
-            quantity: 1,
-            unitPrice: 0,
-            discountAmount: 0,
-            gstRate: 0,
-          },
-        ],
+  const [itemRows, setItemRows] = useState<LineItemRowState[]>(() => {
+    if (restoredBackup && restoredBackup.items.length > 0) {
+      return restoredBackup.items.map(formItemToRow);
+    }
+    return initialInvoice && initialInvoice.items.length > 0
+      ? initialInvoice.items.map((item) =>
+          formItemToRow({
+            description: item.description,
+            hsnSac: item.hsn_sac ?? '',
+            quantity: item.quantity,
+            unitPrice: item.unit_price,
+            discountAmount: item.discount_amount,
+            gstRate: item.gst_rate,
+          }),
+        )
+      : [createEmptyLineItemRow()];
+  });
+
+  const configuredGstRates = useMemo(() => {
+    const base =
+      Array.isArray(company.gst_rates) && company.gst_rates.length > 0
+        ? company.gst_rates
+        : [0, 5, 12, 18, 28];
+    const valid = base
+      .map((r) => Number(r))
+      .filter((r) => Number.isFinite(r) && r >= 0 && r <= 100);
+    return Array.from(new Set(valid)).sort((a, b) => a - b);
+  }, [company.gst_rates]);
+
+  const items = useMemo(
+    () => itemRows.map((row) => rowToFormItem(row, gstMode)),
+    [itemRows, gstMode],
   );
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>(() => {
+    if (restoredBackup && !restoredBackup.syncedToSupabase) {
+      return isIssuedEdit ? 'local_only' : 'error';
+    }
+    if (initialInvoice && !isIssuedEdit) return 'saved';
+    return 'idle';
+  });
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(
+    initialInvoice?.updated_at ?? null,
+  );
+  const [restoredNotice, setRestoredNotice] = useState<boolean>(Boolean(restoredBackup));
+
+  const savedDraftIdRef = useRef<string | null>(
+    initialInvoice?.id ?? restoredBackup?.draftId ?? null,
+  );
+  const hasUserEditedRef = useRef<boolean>(
+    Boolean(restoredBackup && !restoredBackup.syncedToSupabase),
+  );
+  const explicitSubmitRef = useRef<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+  const debounceTimerRef = useRef<number | null>(null);
+  const inFlightSyncRef = useRef<Promise<void> | null>(null);
+  const syncStatusRef = useRef<SyncStatus>(syncStatus);
+  syncStatusRef.current = syncStatus;
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId) ?? null,
@@ -87,23 +283,271 @@ export function InvoiceForm({
   const totals = useMemo(() => calculateInvoiceTotals(items, gstMode), [items, gstMode]);
   const belowPaidAmount = isIssuedEdit && totals.grandTotal < existingPaid;
 
-  const updateItem = (
-    index: number,
-    patch: Partial<InvoiceFormInput['items'][number]>,
-  ) => {
-    setItems((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+  const latestRef = useRef({
+    customerId,
+    invoiceNumber,
+    invoiceDate,
+    paymentTerms,
+    dueDate,
+    ewayBillNumber,
+    vehicleNumber,
+    placeOfSupply,
+    gstMode,
+    shipToName,
+    shipToAddress,
+    notes,
+    items,
+    selectedCustomer,
+  });
+  latestRef.current = {
+    customerId,
+    invoiceNumber,
+    invoiceDate,
+    paymentTerms,
+    dueDate,
+    ewayBillNumber,
+    vehicleNumber,
+    placeOfSupply,
+    gstMode,
+    shipToName,
+    shipToAddress,
+    notes,
+    items,
+    selectedCustomer,
+  };
+
+  const persistLocalBackupNow = useCallback(
+    (syncedToSupabase: boolean) => {
+      const snap = latestRef.current;
+      const now = new Date().toISOString();
+      const payload = {
+        draftId: savedDraftIdRef.current,
+        customerId: snap.customerId,
+        invoiceNumber: snap.invoiceNumber,
+        invoiceDate: snap.invoiceDate,
+        paymentTerms: snap.paymentTerms,
+        dueDate: snap.dueDate,
+        ewayBillNumber: snap.ewayBillNumber,
+        vehicleNumber: snap.vehicleNumber,
+        placeOfSupply: snap.placeOfSupply,
+        gstMode: snap.gstMode,
+        shipToName: snap.shipToName,
+        shipToAddress: snap.shipToAddress,
+        notes: snap.notes,
+        items: snap.items,
+        updatedAt: now,
+        syncedToSupabase,
+      };
+      writeDraftBackup(userId, company.id, draftKey, payload);
+      if (savedDraftIdRef.current && savedDraftIdRef.current !== draftKey) {
+        writeDraftBackup(userId, company.id, savedDraftIdRef.current, payload);
+      }
+    },
+    [userId, company.id, draftKey],
+  );
+
+  const flushAutosave = useCallback(async () => {
+    if (
+      isIssuedEdit ||
+      !onAutosaveDraft ||
+      !hasUserEditedRef.current ||
+      submittingRef.current ||
+      explicitSubmitRef.current
+    ) {
+      return;
+    }
+
+    if (inFlightSyncRef.current) {
+      await inFlightSyncRef.current;
+      return;
+    }
+
+    const snap = latestRef.current;
+    if (!snap.invoiceNumber.trim() || !snap.invoiceDate || !snap.dueDate) {
+      persistLocalBackupNow(false);
+      setSyncStatus('error');
+      setSyncError('Invoice number, invoice date, and due date are required to sync draft.');
+      return;
+    }
+
+    const run = async () => {
+      setSyncStatus('saving');
+      setSyncError(null);
+      const validItems = snap.items.filter((item) => item.description.trim().length > 0);
+      const input: InvoiceFormInput = {
+        customerId: snap.selectedCustomer?.id ?? null,
+        invoiceNumber: snap.invoiceNumber,
+        invoiceDate: snap.invoiceDate,
+        paymentTerms: snap.paymentTerms,
+        dueDate: snap.dueDate,
+        ewayBillNumber: snap.ewayBillNumber,
+        vehicleNumber: snap.vehicleNumber,
+        placeOfSupply: snap.placeOfSupply,
+        currencyCode: defaultCurrency,
+        gstMode: snap.gstMode,
+        shipToName: snap.shipToName,
+        shipToAddress: snap.shipToAddress,
+        notes: snap.notes,
+        items: validItems,
+      };
+
+      try {
+        const saved = await onAutosaveDraft(savedDraftIdRef.current, input, snap.selectedCustomer);
+        savedDraftIdRef.current = saved.id;
+        hasUserEditedRef.current = false;
+        clearDraftBackup(userId, company.id, draftKey);
+        if (saved.id !== draftKey) {
+          clearDraftBackup(userId, company.id, saved.id);
+        }
+        setSyncStatus('saved');
+        setSyncError(null);
+        setLastSavedAt(saved.updated_at);
+        setRestoredNotice(false);
+      } catch (err) {
+        persistLocalBackupNow(false);
+        setSyncStatus('error');
+        setSyncError(err instanceof Error ? err.message : 'Unable to sync draft to Supabase.');
+      }
+    };
+
+    const promise = run().finally(() => {
+      inFlightSyncRef.current = null;
+    });
+    inFlightSyncRef.current = promise;
+    await promise;
+  }, [
+    isIssuedEdit,
+    onAutosaveDraft,
+    defaultCurrency,
+    persistLocalBackupNow,
+    userId,
+    company.id,
+    draftKey,
+  ]);
+
+  const scheduleAutosave = useCallback(() => {
+    hasUserEditedRef.current = true;
+    persistLocalBackupNow(false);
+
+    if (isIssuedEdit) {
+      setSyncStatus('local_only');
+      return;
+    }
+
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+    }
+    setSyncStatus('saving');
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = null;
+      void flushAutosave();
+    }, 900);
+  }, [isIssuedEdit, persistLocalBackupNow, flushAutosave]);
+
+  // Trigger autosave whenever any editable field changes after mount
+  const isFirstRenderRef = useRef(true);
+  useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      if (restoredBackup && !restoredBackup.syncedToSupabase && !isIssuedEdit) {
+        void flushAutosave();
+      }
+      return;
+    }
+    scheduleAutosave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    customerId,
+    invoiceNumber,
+    invoiceDate,
+    paymentTerms,
+    dueDate,
+    ewayBillNumber,
+    vehicleNumber,
+    placeOfSupply,
+    gstMode,
+    shipToName,
+    shipToAddress,
+    notes,
+    items,
+  ]);
+
+  // Save immediately when app goes to background, page hides/unloads, or connection returns
+  useEffect(() => {
+    const flushNow = () => {
+      if (!hasUserEditedRef.current || explicitSubmitRef.current) return;
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      persistLocalBackupNow(false);
+      if (!isIssuedEdit) {
+        void flushAutosave();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushNow();
+      } else if (
+        document.visibilityState === 'visible' &&
+        !isIssuedEdit &&
+        (syncStatusRef.current === 'error' || hasUserEditedRef.current)
+      ) {
+        void flushAutosave();
+      }
+    };
+
+    const handleOnline = () => {
+      if (!isIssuedEdit && (syncStatusRef.current === 'error' || hasUserEditedRef.current)) {
+        void flushAutosave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    window.addEventListener('blur', flushNow);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+      window.removeEventListener('blur', flushNow);
+      window.removeEventListener('online', handleOnline);
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      if (hasUserEditedRef.current && !explicitSubmitRef.current) {
+        persistLocalBackupNow(false);
+        if (!isIssuedEdit) {
+          void flushAutosave();
+        }
+      }
+    };
+  }, [flushAutosave, isIssuedEdit, persistLocalBackupNow]);
+
+  const updateItemRow = (index: number, patch: Partial<LineItemRowState>) => {
+    setItemRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
 
   const addItem = () => {
-    setItems((prev) => [
-      ...prev,
-      { description: '', hsnSac: '', quantity: 1, unitPrice: 0, discountAmount: 0, gstRate: 0 },
-    ]);
+    setItemRows((prev) => [...prev, createEmptyLineItemRow()]);
   };
 
   const removeItem = (index: number) => {
-    if (items.length <= 1) return;
-    setItems((prev) => prev.filter((_, i) => i !== index));
+    if (itemRows.length <= 1) return;
+    const target = itemRows[index];
+    if (
+      target &&
+      hasLineItemData(target) &&
+      !window.confirm('Remove this line item? Its entered values will be discarded.')
+    ) {
+      return;
+    }
+    setItemRows((prev) => prev.filter((_, i) => i !== index));
   };
 
   const submitWithStatus = async (targetStatus: 'draft' | 'sent') => {
@@ -124,6 +568,46 @@ export function InvoiceForm({
       return;
     }
 
+    const invalidRowIndex = itemRows.findIndex((row) => {
+      const qty = row.quantity.trim() === '' ? 0 : Number(row.quantity);
+      const rate = row.unitPrice.trim() === '' ? 0 : Number(row.unitPrice);
+      const disc = row.discountValue.trim() === '' ? 0 : Number(row.discountValue);
+      const gst = row.gstRate.trim() === '' ? 0 : Number(row.gstRate);
+      if (
+        !Number.isFinite(qty) ||
+        qty < 0 ||
+        !Number.isFinite(rate) ||
+        rate < 0 ||
+        !Number.isFinite(disc) ||
+        disc < 0 ||
+        !Number.isFinite(gst) ||
+        gst < 0
+      ) {
+        return true;
+      }
+      if (row.discountType === 'percent' && disc > 100) {
+        return true;
+      }
+      if (!row.description.trim() && hasLineItemData(row)) {
+        return true;
+      }
+      return false;
+    });
+
+    if (invalidRowIndex !== -1) {
+      const badRow = itemRows[invalidRowIndex];
+      if (!badRow.description.trim() && hasLineItemData(badRow)) {
+        setError(`Line item #${invalidRowIndex + 1} needs a description.`);
+      } else if (badRow.discountType === 'percent' && Number(badRow.discountValue) > 100) {
+        setError(`Line item #${invalidRowIndex + 1} percentage discount cannot exceed 100%.`);
+      } else {
+        setError(
+          `Line item #${invalidRowIndex + 1} contains an invalid or negative numeric value.`,
+        );
+      }
+      return;
+    }
+
     const validItems = items.filter((item) => item.description.trim().length > 0);
     if (validItems.length === 0) {
       setError('Add at least one line item with a description.');
@@ -137,6 +621,16 @@ export function InvoiceForm({
       return;
     }
 
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (inFlightSyncRef.current) {
+      await inFlightSyncRef.current;
+    }
+
+    explicitSubmitRef.current = true;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onSave(
@@ -158,12 +652,32 @@ export function InvoiceForm({
         },
         selectedCustomer,
         targetStatus,
+        savedDraftIdRef.current,
       );
+      hasUserEditedRef.current = false;
+      clearDraftBackup(userId, company.id, draftKey);
+      if (savedDraftIdRef.current && savedDraftIdRef.current !== draftKey) {
+        clearDraftBackup(userId, company.id, savedDraftIdRef.current);
+      }
     } catch (err) {
+      explicitSubmitRef.current = false;
       setError(err instanceof Error ? err.message : 'Unable to save invoice.');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
+  };
+
+  const handleBackClick = async () => {
+    if (hasUserEditedRef.current && !isIssuedEdit) {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+      persistLocalBackupNow(false);
+      await flushAutosave();
+    }
+    onCancel();
   };
 
   const handleFormSubmit = (event: FormEvent) => {
@@ -175,7 +689,11 @@ export function InvoiceForm({
     <div>
       <div className="page-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={onCancel}>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => void handleBackClick()}
+          >
             <ArrowLeft size={15} aria-hidden="true" />
             <span>Back</span>
           </button>
@@ -192,7 +710,60 @@ export function InvoiceForm({
             </p>
           </div>
         </div>
+
+        <div className="button-row" style={{ alignItems: 'center' }}>
+          {syncStatus === 'saving' && (
+            <span className="phase-chip" role="status">
+              <Loader2 size={13} style={{ marginRight: 5 }} aria-hidden="true" />
+              Saving draft...
+            </span>
+          )}
+          {syncStatus === 'saved' && (
+            <span className="phase-chip" role="status">
+              <CheckCircle2 size={13} style={{ marginRight: 5 }} aria-hidden="true" />
+              Draft saved
+              {lastSavedAt ? ` · ${new Date(lastSavedAt).toLocaleTimeString()}` : ''}
+            </span>
+          )}
+          {syncStatus === 'local_only' && (
+            <span className="phase-chip" role="status">
+              Backed up locally · Save to update issued invoice
+            </span>
+          )}
+          {syncStatus === 'error' && (
+            <>
+              <span className="phase-chip" style={{ color: '#b91c1c' }} role="status">
+                <CloudOff size={13} style={{ marginRight: 5 }} aria-hidden="true" />
+                Saved locally · Needs retry
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => void flushAutosave()}
+              >
+                <RefreshCw size={13} aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </>
+          )}
+        </div>
       </div>
+
+      {restoredNotice && (
+        <div className="alert-box alert-success" role="status">
+          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>Restored your unsaved in-progress edits from local backup.</div>
+        </div>
+      )}
+
+      {syncStatus === 'error' && syncError && (
+        <div className="alert-box alert-warning" role="alert">
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>
+            <strong>Draft saved locally, waiting to sync:</strong> {syncError}
+          </div>
+        </div>
+      )}
 
       {isIssuedEdit && (
         <div className="sample-banner" role="note">
@@ -366,128 +937,306 @@ export function InvoiceForm({
         </div>
 
         <div className="card">
-          <div className="table-card-header">
-            <h3>Line Items</h3>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={addItem}>
+          <div className="table-card-header line-items-card-header">
+            <div className="line-items-title-group">
+              <h3>Line Items</h3>
+              {!isIssuedEdit && syncStatus === 'saving' && (
+                <span className="line-items-sync-badge" role="status">
+                  <Loader2 size={12} aria-hidden="true" />
+                  <span>Saving...</span>
+                </span>
+              )}
+              {!isIssuedEdit && syncStatus === 'saved' && (
+                <span className="line-items-sync-badge line-items-sync-saved" role="status">
+                  <CheckCircle2 size={12} aria-hidden="true" />
+                  <span>Saved</span>
+                </span>
+              )}
+              {!isIssuedEdit && syncStatus === 'error' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm line-items-retry-btn"
+                  onClick={() => void flushAutosave()}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>Retry</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={addItem}
+              disabled={submitting}
+            >
               <Plus size={14} aria-hidden="true" />
               <span>Add Line Item</span>
             </button>
           </div>
 
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th style={{ minWidth: 200 }}>Description *</th>
-                  <th style={{ width: 105 }}>HSN/SAC</th>
-                  <th style={{ width: 85 }}>Qty</th>
-                  <th style={{ width: 115 }}>Rate</th>
-                  <th style={{ width: 105 }}>Discount</th>
-                  <th style={{ width: 90 }}>GST %</th>
-                  <th className="text-right" style={{ width: 125 }}>
-                    Line Total
-                  </th>
-                  <th style={{ width: 46 }} />
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item, idx) => {
-                  const calc = totals.items[idx];
-                  return (
-                    <tr key={idx}>
-                      <td>
+          <div className="line-items-tax-banner">
+            {gstMode === 'none'
+              ? 'Tax mode: No GST (0%). Line totals equal Qty × Rate minus Discount.'
+              : `Tax calculation: GST is calculated after discount on the taxable amount (${
+                  gstMode === 'cgst_sgst' ? 'CGST + SGST · 50/50 split' : 'IGST · single integrated tax'
+                }).`}
+          </div>
+
+          <div className="line-items-grid-header" aria-hidden="true">
+            <span>Description *</span>
+            <span>HSN/SAC</span>
+            <span className="text-right">Qty</span>
+            <span className="text-right">Rate (₹)</span>
+            <span>Discount</span>
+            <span>GST Rate</span>
+            <span className="text-right">Line Total (₹)</span>
+            <span />
+          </div>
+
+          <div className="line-items-list">
+            {itemRows.map((row, idx) => {
+              const calc = totals.items[idx];
+              const rowGstValue = row.gstRate.trim();
+              const parsedRowGst = rowGstValue === '' ? null : Number(rowGstValue);
+              const rateOptions =
+                parsedRowGst !== null &&
+                Number.isFinite(parsedRowGst) &&
+                parsedRowGst >= 0 &&
+                !configuredGstRates.includes(parsedRowGst)
+                  ? [...configuredGstRates, parsedRowGst].sort((a, b) => a - b)
+                  : configuredGstRates;
+              const isPctInvalid =
+                row.discountType === 'percent' && Number(row.discountValue) > 100;
+
+              return (
+                <div key={row.id} className="line-item-row">
+                  <div className="line-item-mobile-header">
+                    <span className="line-item-mobile-title">Item #{idx + 1}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-danger-text line-item-mobile-remove"
+                      onClick={() => removeItem(idx)}
+                      disabled={itemRows.length <= 1 || submitting}
+                      aria-label={`Remove line item ${idx + 1}`}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                      <span>Remove</span>
+                    </button>
+                  </div>
+
+                  <div className="line-item-cell line-item-desc">
+                    <label className="line-item-field-label" htmlFor={`item-desc-${row.id}`}>
+                      Description *
+                    </label>
+                    <input
+                      id={`item-desc-${row.id}`}
+                      type="text"
+                      className="table-input"
+                      placeholder="Item or service description"
+                      value={row.description}
+                      onChange={(e) => updateItemRow(idx, { description: e.target.value })}
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="line-item-cell line-item-hsn">
+                    <label className="line-item-field-label" htmlFor={`item-hsn-${row.id}`}>
+                      HSN/SAC
+                    </label>
+                    <input
+                      id={`item-hsn-${row.id}`}
+                      type="text"
+                      className="table-input mono"
+                      maxLength={12}
+                      placeholder="e.g. 998314"
+                      value={row.hsnSac}
+                      onChange={(e) =>
+                        updateItemRow(idx, { hsnSac: e.target.value.toUpperCase() })
+                      }
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="line-item-cell line-item-qty">
+                    <label className="line-item-field-label" htmlFor={`item-qty-${row.id}`}>
+                      Quantity
+                    </label>
+                    <input
+                      id={`item-qty-${row.id}`}
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      className="table-input table-input-num"
+                      placeholder="1"
+                      value={row.quantity}
+                      onKeyDown={blockNegativeNumericKeys}
+                      onChange={(e) =>
+                        updateItemRow(idx, { quantity: sanitizeNonNegativeInput(e.target.value) })
+                      }
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="line-item-cell line-item-rate">
+                    <label className="line-item-field-label" htmlFor={`item-rate-${row.id}`}>
+                      Rate (₹)
+                    </label>
+                    <input
+                      id={`item-rate-${row.id}`}
+                      type="number"
+                      min="0"
+                      step="any"
+                      inputMode="decimal"
+                      className="table-input table-input-num"
+                      placeholder="0.00"
+                      value={row.unitPrice}
+                      onKeyDown={blockNegativeNumericKeys}
+                      onChange={(e) =>
+                        updateItemRow(idx, { unitPrice: sanitizeNonNegativeInput(e.target.value) })
+                      }
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="line-item-cell line-item-discount">
+                    <label className="line-item-field-label" htmlFor={`item-disc-${row.id}`}>
+                      Discount ({row.discountType === 'percent' ? '%' : '₹'})
+                    </label>
+                    <div
+                      className={`discount-input-group${isPctInvalid ? ' discount-input-invalid' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="discount-type-toggle"
+                        onClick={() =>
+                          updateItemRow(idx, {
+                            discountType: row.discountType === 'amount' ? 'percent' : 'amount',
+                          })
+                        }
+                        disabled={submitting}
+                        title={
+                          row.discountType === 'amount'
+                            ? 'Fixed ₹ discount (click to switch to %)'
+                            : 'Percentage % discount (click to switch to ₹)'
+                        }
+                        aria-label={`Discount type ${row.discountType === 'amount' ? 'rupees' : 'percent'}, click to switch`}
+                      >
+                        {row.discountType === 'amount' ? '₹' : '%'}
+                      </button>
+                      <input
+                        id={`item-disc-${row.id}`}
+                        type="number"
+                        min="0"
+                        max={row.discountType === 'percent' ? '100' : undefined}
+                        step="any"
+                        inputMode="decimal"
+                        className="table-input table-input-num discount-value-input"
+                        placeholder={row.discountType === 'percent' ? '0%' : '0.00'}
+                        value={row.discountValue}
+                        onKeyDown={blockNegativeNumericKeys}
+                        onChange={(e) =>
+                          updateItemRow(idx, {
+                            discountValue: sanitizeNonNegativeInput(e.target.value),
+                          })
+                        }
+                        disabled={submitting}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="line-item-cell line-item-gst">
+                    <label className="line-item-field-label" htmlFor={`item-gst-${row.id}`}>
+                      GST Rate
+                    </label>
+                    {gstMode === 'none' ? (
+                      <select
+                        id={`item-gst-${row.id}`}
+                        className="table-input"
+                        value="0"
+                        disabled
+                      >
+                        <option value="0">0% (Nil)</option>
+                      </select>
+                    ) : row.isCustomGst ? (
+                      <div className="gst-custom-group">
                         <input
-                          type="text"
-                          className="table-input"
-                          placeholder="Item or service description"
-                          value={item.description}
-                          onChange={(e) => updateItem(idx, { description: e.target.value })}
-                          disabled={submitting}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="text"
-                          className="table-input"
-                          placeholder="HSN/SAC"
-                          value={item.hsnSac ?? ''}
-                          onChange={(e) =>
-                            updateItem(idx, { hsnSac: e.target.value.toUpperCase() })
-                          }
-                          disabled={submitting}
-                        />
-                      </td>
-                      <td>
-                        <input
+                          id={`item-gst-${row.id}`}
                           type="number"
                           min="0"
-                          step="0.01"
-                          className="table-input"
-                          value={item.quantity}
+                          max="100"
+                          step="any"
+                          inputMode="decimal"
+                          className="table-input table-input-num gst-custom-input"
+                          placeholder="Rate %"
+                          value={row.gstRate}
+                          onKeyDown={blockNegativeNumericKeys}
                           onChange={(e) =>
-                            updateItem(idx, { quantity: Number(e.target.value) || 0 })
+                            updateItemRow(idx, {
+                              gstRate: sanitizeNonNegativeInput(e.target.value),
+                            })
                           }
                           disabled={submitting}
                         />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          className="table-input"
-                          value={item.unitPrice}
-                          onChange={(e) =>
-                            updateItem(idx, { unitPrice: Number(e.target.value) || 0 })
-                          }
-                          disabled={submitting}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          className="table-input"
-                          value={item.discountAmount}
-                          onChange={(e) =>
-                            updateItem(idx, { discountAmount: Number(e.target.value) || 0 })
-                          }
-                          disabled={submitting}
-                        />
-                      </td>
-                      <td>
-                        <input
-                          type="number"
-                          min="0"
-                          step="0.1"
-                          className="table-input"
-                          value={gstMode === 'none' ? 0 : item.gstRate}
-                          onChange={(e) =>
-                            updateItem(idx, { gstRate: Number(e.target.value) || 0 })
-                          }
-                          disabled={submitting || gstMode === 'none'}
-                        />
-                      </td>
-                      <td className="text-right mono">
-                        {formatCurrency(calc?.line_total ?? 0, defaultCurrency)}
-                      </td>
-                      <td>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm btn-danger-text"
-                          onClick={() => removeItem(idx)}
-                          disabled={items.length <= 1 || submitting}
-                          title="Remove line item"
+                          className="gst-custom-reset"
+                          onClick={() => updateItemRow(idx, { isCustomGst: false, gstRate: '' })}
+                          disabled={submitting}
+                          title="Choose from configured GST slabs"
+                          aria-label="Choose from configured GST slabs"
                         >
-                          <Trash2 size={14} aria-hidden="true" />
+                          ×
                         </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                      </div>
+                    ) : (
+                      <select
+                        id={`item-gst-${row.id}`}
+                        className="table-input"
+                        value={row.gstRate}
+                        onChange={(e) => {
+                          if (e.target.value === '__custom__') {
+                            updateItemRow(idx, { isCustomGst: true, gstRate: '' });
+                          } else {
+                            updateItemRow(idx, { isCustomGst: false, gstRate: e.target.value });
+                          }
+                        }}
+                        disabled={submitting}
+                      >
+                        <option value="">Select</option>
+                        {rateOptions.map((rate) => (
+                          <option key={rate} value={String(rate)}>
+                            {rate === 0 ? '0% (Nil/Exempt)' : `${rate}%`}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom...</option>
+                      </select>
+                    )}
+                  </div>
+
+                  <div className="line-item-cell line-item-total">
+                    <span className="line-item-field-label">Line Total (₹)</span>
+                    <span className="line-item-total-value mono">
+                      {formatCurrency(calc?.line_total ?? 0, defaultCurrency)}
+                    </span>
+                  </div>
+
+                  <div className="line-item-cell line-item-remove-desktop">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-danger-text"
+                      onClick={() => removeItem(idx)}
+                      disabled={itemRows.length <= 1 || submitting}
+                      title="Remove line item"
+                      aria-label={`Remove line item ${idx + 1}`}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           <div className="card-body invoice-summary-grid">

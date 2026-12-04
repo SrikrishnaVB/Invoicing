@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   Archive,
@@ -14,9 +15,14 @@ import {
 } from 'lucide-react';
 import { InvoiceForm } from '../components/invoices/InvoiceForm';
 import { InvoicePreview } from '../components/invoices/InvoicePreview';
+import { IssueInvoiceModal } from '../components/invoices/IssueInvoiceModal';
 import { RecordPaymentModal } from '../components/invoices/RecordPaymentModal';
 import { useAuth } from '../contexts/AuthContext';
 import { INVOICE_STATUS_LABELS } from '../data/sampleDashboard';
+import {
+  deleteWorkDriveFile,
+  uploadInvoicePdfToWorkDrive,
+} from '../services/cloudStorageService';
 import { listCustomers } from '../services/customersService';
 import {
   archiveInvoice,
@@ -31,6 +37,7 @@ import {
   updateIssuedInvoice,
 } from '../services/invoicesService';
 import type {
+  CloudProvider,
   Customer,
   Invoice,
   InvoiceFormInput,
@@ -38,13 +45,21 @@ import type {
   PaymentFormInput,
 } from '../types/domain';
 import { formatCurrency } from '../utils/currency';
+import { buildInvoicePdfBlob } from '../utils/invoicePdf';
+import {
+  clearOpenEditorSession,
+  readDraftBackup,
+  readOpenEditorSession,
+  writeOpenEditorSession,
+} from '../utils/draftBackup';
 import { getNextInvoiceNumber, getRemainingBalance } from '../utils/invoiceTotals';
 
 type ViewMode = 'list' | 'create' | 'edit' | 'preview';
 
 export function InvoicesPage() {
-  const { company, isDevBypass } = useAuth();
+  const { company, user, isDevBypass } = useAuth();
   const companyId = company?.id ?? 'dev-preview-company';
+  const userId = user?.id ?? 'dev-local';
 
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
@@ -52,15 +67,54 @@ export function InvoicesPage() {
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
+  const [searchParams, setSearchParams] = useSearchParams();
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [showArchived, setShowArchived] = useState(false);
 
-  const [viewMode, setViewMode] = useState<ViewMode>('list');
+  const showArchived = searchParams.get('tab') === 'archived';
+  const rawView = searchParams.get('view');
+  const viewMode: ViewMode =
+    rawView === 'create' || rawView === 'edit' || rawView === 'preview' ? rawView : 'list';
+  const urlInvoiceId = searchParams.get('id');
+
   const [activeInvoice, setActiveInvoice] = useState<Invoice | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<Invoice | null>(null);
+  const [issuePrompt, setIssuePrompt] = useState<{
+    input: InvoiceFormInput;
+    customer: Customer | null;
+    autosavedDraftId: string | null;
+  } | null>(null);
+  const [pendingUploadProvider, setPendingUploadProvider] = useState<CloudProvider | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null);
+  const [deleteCloudToo, setDeleteCloudToo] = useState(true);
+  const [deletingTarget, setDeletingTarget] = useState(false);
+  const restoredEditorRef = useRef(false);
+
+  const navigateToView = useCallback(
+    (nextMode: ViewMode, invoice: Invoice | null = null, nextArchived = showArchived) => {
+      setActiveInvoice(invoice);
+      const nextParams = new URLSearchParams();
+      if (nextArchived) nextParams.set('tab', 'archived');
+      if (nextMode !== 'list') {
+        nextParams.set('view', nextMode);
+        if (invoice?.id) nextParams.set('id', invoice.id);
+      }
+      setSearchParams(nextParams, { replace: false });
+    },
+    [setSearchParams, showArchived],
+  );
+
+  const toggleArchivedTab = useCallback(() => {
+    const nextParams = new URLSearchParams(searchParams);
+    if (showArchived) {
+      nextParams.delete('tab');
+    } else {
+      nextParams.set('tab', 'archived');
+    }
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, setSearchParams, showArchived]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -72,12 +126,55 @@ export function InvoicesPage() {
       ]);
       setInvoices(invRows);
       setCustomers(custRows);
+
+      if (urlInvoiceId && (viewMode === 'preview' || viewMode === 'edit')) {
+        const matched = invRows.find((inv) => inv.id === urlInvoiceId);
+        if (matched && !(viewMode === 'edit' && matched.status === 'cancelled')) {
+          setActiveInvoice(matched);
+          restoredEditorRef.current = true;
+        } else {
+          navigateToView('list', null);
+        }
+      } else if (!restoredEditorRef.current) {
+        restoredEditorRef.current = true;
+        if (viewMode === 'list') {
+          const editorSession = readOpenEditorSession(userId, companyId);
+          if (editorSession?.mode === 'edit' && editorSession.invoiceId) {
+            const found = invRows.find(
+              (inv) => inv.id === editorSession.invoiceId && inv.status !== 'cancelled',
+            );
+            if (found) {
+              navigateToView('edit', found);
+            } else {
+              clearOpenEditorSession(userId, companyId);
+            }
+          } else if (editorSession?.mode === 'create') {
+            const backup = readDraftBackup(userId, companyId, 'new');
+            if (backup) {
+              if (backup.draftId) {
+                const found = invRows.find(
+                  (inv) => inv.id === backup.draftId && inv.status === 'draft',
+                );
+                if (found) {
+                  navigateToView('edit', found);
+                } else {
+                  navigateToView('create', null);
+                }
+              } else {
+                navigateToView('create', null);
+              }
+            } else {
+              clearOpenEditorSession(userId, companyId);
+            }
+          }
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load invoices.');
     } finally {
       setLoading(false);
     }
-  }, [companyId, isDevBypass]);
+  }, [companyId, isDevBypass, userId]);
 
   useEffect(() => {
     void loadData();
@@ -117,18 +214,58 @@ export function InvoicesPage() {
     [invoices, company?.invoice_prefix, company?.invoice_padding],
   );
 
-  const handleSave = async (
+  const handleAutosaveDraft = useCallback(
+    async (
+      draftId: string | null,
+      input: InvoiceFormInput,
+      customer: Customer | null,
+    ): Promise<Invoice> => {
+      if (!company) {
+        throw new Error('Company profile is not loaded yet.');
+      }
+
+      if (!draftId) {
+        const created = await createInvoice(company, customer, input, 'draft', isDevBypass);
+        setInvoices((prev) => [created, ...prev.filter((inv) => inv.id !== created.id)]);
+        writeOpenEditorSession(userId, companyId, {
+          mode: 'edit',
+          invoiceId: created.id,
+          updatedAt: new Date().toISOString(),
+        });
+        return created;
+      }
+
+      const updated = await updateDraftInvoice(
+        company,
+        draftId,
+        customer,
+        input,
+        'draft',
+        isDevBypass,
+      );
+      setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
+      return updated;
+    },
+    [company, companyId, isDevBypass, userId],
+  );
+
+  const performSave = async (
     input: InvoiceFormInput,
     customer: Customer | null,
     status: 'draft' | 'sent',
+    autosavedDraftId: string | null,
+    uploadProvider: CloudProvider | null = null,
   ) => {
     if (!company) return;
 
     if (viewMode === 'create') {
-      const created = await createInvoice(company, customer, input, status, isDevBypass);
+      const saved = autosavedDraftId
+        ? await updateDraftInvoice(company, autosavedDraftId, customer, input, status, isDevBypass)
+        : await createInvoice(company, customer, input, status, isDevBypass);
+      clearOpenEditorSession(userId, companyId);
       await loadData();
-      setActiveInvoice(created);
-      setViewMode('preview');
+      setPendingUploadProvider(uploadProvider);
+      navigateToView('preview', saved);
     } else if (viewMode === 'edit' && activeInvoice) {
       const updated =
         activeInvoice.status === 'draft'
@@ -141,11 +278,55 @@ export function InvoicesPage() {
               isDevBypass,
             )
           : await updateIssuedInvoice(company, activeInvoice, customer, input, isDevBypass);
+      clearOpenEditorSession(userId, companyId);
       await loadData();
-      setActiveInvoice(updated);
-      setViewMode('preview');
+      setPendingUploadProvider(uploadProvider);
+      navigateToView('preview', updated);
     }
   };
+
+  const handleSave = async (
+    input: InvoiceFormInput,
+    customer: Customer | null,
+    status: 'draft' | 'sent',
+    autosavedDraftId: string | null,
+  ) => {
+    const isIssuingNewOrDraft =
+      status === 'sent' && (viewMode === 'create' || activeInvoice?.status === 'draft');
+    if (isIssuingNewOrDraft) {
+      setIssuePrompt({ input, customer, autosavedDraftId });
+      return;
+    }
+    await performSave(input, customer, status, autosavedDraftId, null);
+  };
+
+  const handleUploadCloud = useCallback(
+    async (sheetEl: HTMLElement, invoice: Invoice, provider: CloudProvider) => {
+      try {
+        const pdfBlob = await buildInvoicePdfBlob(sheetEl);
+        const cloudFields = await uploadInvoicePdfToWorkDrive({ invoice, pdfBlob });
+        const nextInv: Invoice = { ...invoice, ...cloudFields };
+        setActiveInvoice(nextInv);
+        setInvoices((prev) => prev.map((inv) => (inv.id === nextInv.id ? nextInv : inv)));
+        setSuccessMessage(
+          `Invoice "${invoice.invoice_number}" PDF uploaded to Zoho WorkDrive.`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Zoho WorkDrive upload failed.';
+        const failedInv: Invoice = {
+          ...invoice,
+          cloud_provider: provider,
+          cloud_upload_status: 'failed',
+          cloud_upload_error: msg,
+        };
+        setActiveInvoice(failedInv);
+        setInvoices((prev) => prev.map((inv) => (inv.id === failedInv.id ? failedInv : inv)));
+      } finally {
+        setPendingUploadProvider(null);
+      }
+    },
+    [],
+  );
 
   const handleRecordPayment = async (input: PaymentFormInput) => {
     if (!paymentTarget) return;
@@ -202,7 +383,34 @@ export function InvoicesPage() {
     }
   };
 
+  const executePermanentDelete = async (invoice: Invoice, alsoDeleteCloud: boolean) => {
+    setError(null);
+    setSuccessMessage(null);
+    setDeletingTarget(true);
+    try {
+      if (alsoDeleteCloud && invoice.cloud_provider && invoice.cloud_file_id && !isDevBypass) {
+        await deleteWorkDriveFile(invoice.cloud_file_id);
+      }
+      await permanentlyDeleteInvoice(companyId, invoice.id, isDevBypass);
+      await loadData();
+      if (viewMode === 'preview' && activeInvoice?.id === invoice.id) {
+        navigateToView('list', null);
+      }
+      setDeleteTarget(null);
+      setSuccessMessage(`Invoice "${invoice.invoice_number}" permanently deleted.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to permanently delete invoice.');
+    } finally {
+      setDeletingTarget(false);
+    }
+  };
+
   const handleDeletePermanently = async (invoice: Invoice) => {
+    if (invoice.cloud_provider && invoice.cloud_file_id && !isDevBypass) {
+      setDeleteCloudToo(true);
+      setDeleteTarget(invoice);
+      return;
+    }
     if (
       !window.confirm(
         `Permanently delete invoice "${invoice.invoice_number}"? This cannot be undone and will permanently remove the invoice, its line items, payment records, and activity history.`,
@@ -210,19 +418,7 @@ export function InvoicesPage() {
     ) {
       return;
     }
-    setError(null);
-    setSuccessMessage(null);
-    try {
-      await permanentlyDeleteInvoice(companyId, invoice.id, isDevBypass);
-      await loadData();
-      if (viewMode === 'preview' && activeInvoice?.id === invoice.id) {
-        setActiveInvoice(null);
-        setViewMode('list');
-      }
-      setSuccessMessage(`Invoice "${invoice.invoice_number}" permanently deleted.`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to permanently delete invoice.');
-    }
+    await executePermanentDelete(invoice, false);
   };
 
   const handleRestoreInvoice = async (invoice: Invoice) => {
@@ -262,13 +458,40 @@ export function InvoicesPage() {
 
   if (viewMode === 'create' && company) {
     return (
-      <InvoiceForm
-        company={company}
-        customers={customers}
-        suggestedInvoiceNumber={suggestedInvoiceNumber}
-        onSave={handleSave}
-        onCancel={() => setViewMode('list')}
-      />
+      <>
+        <InvoiceForm
+          userId={userId}
+          company={company}
+          customers={customers}
+          suggestedInvoiceNumber={suggestedInvoiceNumber}
+          onAutosaveDraft={handleAutosaveDraft}
+          onSave={handleSave}
+          onCancel={() => {
+            clearOpenEditorSession(userId, companyId);
+            void loadData();
+            navigateToView('list', null);
+          }}
+        />
+        {issuePrompt && (
+          <IssueInvoiceModal
+            invoiceNumber={issuePrompt.input.invoiceNumber}
+            customerName={issuePrompt.customer?.name ?? ''}
+            isDevBypass={isDevBypass}
+            onConfirm={async ({ uploadProvider }) => {
+              const promptData = issuePrompt;
+              setIssuePrompt(null);
+              await performSave(
+                promptData.input,
+                promptData.customer,
+                'sent',
+                promptData.autosavedDraftId,
+                uploadProvider,
+              );
+            }}
+            onClose={() => setIssuePrompt(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -278,34 +501,122 @@ export function InvoicesPage() {
       `Invoice ${invoice.invoice_number} has already been issued. Do you want to edit it? Recorded payments will stay intact and changes will be logged in Activity History.`,
     );
     if (!confirmed) return;
-    setActiveInvoice(invoice);
-    setViewMode('edit');
+    writeOpenEditorSession(userId, companyId, {
+      mode: 'edit',
+      invoiceId: invoice.id,
+      updatedAt: new Date().toISOString(),
+    });
+    navigateToView('edit', invoice);
   };
 
   if (viewMode === 'edit' && activeInvoice && activeInvoice.status !== 'cancelled' && company) {
     return (
-      <InvoiceForm
-        company={company}
-        customers={customers}
-        initialInvoice={activeInvoice}
-        suggestedInvoiceNumber={activeInvoice.invoice_number}
-        onSave={handleSave}
-        onCancel={() => setViewMode('list')}
-      />
+      <>
+        <InvoiceForm
+          userId={userId}
+          company={company}
+          customers={customers}
+          initialInvoice={activeInvoice}
+          suggestedInvoiceNumber={activeInvoice.invoice_number}
+          onAutosaveDraft={handleAutosaveDraft}
+          onSave={handleSave}
+          onCancel={() => {
+            clearOpenEditorSession(userId, companyId);
+            void loadData();
+            navigateToView('list', null);
+          }}
+        />
+        {issuePrompt && (
+          <IssueInvoiceModal
+            invoiceNumber={issuePrompt.input.invoiceNumber}
+            customerName={issuePrompt.customer?.name ?? ''}
+            isDevBypass={isDevBypass}
+            onConfirm={async ({ uploadProvider }) => {
+              const promptData = issuePrompt;
+              setIssuePrompt(null);
+              await performSave(
+                promptData.input,
+                promptData.customer,
+                'sent',
+                promptData.autosavedDraftId,
+                uploadProvider,
+              );
+            }}
+            onClose={() => setIssuePrompt(null)}
+          />
+        )}
+      </>
     );
   }
+
+  const renderDeleteModal = () => {
+    if (!deleteTarget) return null;
+    return (
+      <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title">
+        <div className="card modal-card" style={{ maxWidth: 460 }}>
+          <div className="table-card-header">
+            <h3 id="delete-modal-title">Delete Invoice {deleteTarget.invoice_number}?</h3>
+          </div>
+          <div className="card-body form-stack">
+            <p className="page-subtitle" style={{ margin: 0 }}>
+              This cannot be undone and will permanently remove the invoice, its line items,
+              payment records, and activity history.
+            </p>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={deleteCloudToo}
+                onChange={(e) => setDeleteCloudToo(e.target.checked)}
+                disabled={deletingTarget}
+              />
+              <span>Also delete the linked PDF copy from Zoho WorkDrive</span>
+            </label>
+            <div className="button-row" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deletingTarget}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ background: '#dc2626', borderColor: '#dc2626' }}
+                onClick={() => void executePermanentDelete(deleteTarget, deleteCloudToo)}
+                disabled={deletingTarget}
+              >
+                <Trash2 size={15} aria-hidden="true" />
+                <span>{deletingTarget ? 'Deleting...' : 'Delete Permanently'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   if (viewMode === 'preview' && activeInvoice) {
     return (
       <>
         <InvoicePreview
           invoice={activeInvoice}
-          onBack={() => setViewMode('list')}
+          pendingUploadProvider={pendingUploadProvider}
+          onUploadCloud={handleUploadCloud}
+          onBack={() => {
+            setPendingUploadProvider(null);
+            navigateToView('list', null);
+          }}
           onEditDraft={
             activeInvoice.status === 'draft'
               ? (inv) => {
-                  setActiveInvoice(inv);
-                  setViewMode('edit');
+                  writeOpenEditorSession(userId, companyId, {
+                    mode: 'edit',
+                    invoiceId: inv.id,
+                    updatedAt: new Date().toISOString(),
+                  });
+                  navigateToView('edit', inv);
                 }
               : undefined
           }
@@ -327,6 +638,7 @@ export function InvoicesPage() {
             onClose={() => setPaymentTarget(null)}
           />
         )}
+        {renderDeleteModal()}
       </>
     );
   }
@@ -358,8 +670,12 @@ export function InvoicesPage() {
           type="button"
           className="btn btn-primary"
           onClick={() => {
-            setActiveInvoice(null);
-            setViewMode('create');
+            writeOpenEditorSession(userId, companyId, {
+              mode: 'create',
+              invoiceId: null,
+              updatedAt: new Date().toISOString(),
+            });
+            navigateToView('create', null);
           }}
         >
           <Plus size={16} aria-hidden="true" />
@@ -430,7 +746,7 @@ export function InvoicesPage() {
             <button
               type="button"
               className={`btn btn-sm ${showArchived ? 'btn-primary' : 'btn-ghost'}`}
-              onClick={() => setShowArchived((prev) => !prev)}
+              onClick={toggleArchivedTab}
             >
               <Archive size={14} aria-hidden="true" />
               <span>Archived ({archivedCount})</span>
@@ -515,10 +831,7 @@ export function InvoicesPage() {
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
-                            onClick={() => {
-                              setActiveInvoice(invoice);
-                              setViewMode('preview');
-                            }}
+                            onClick={() => navigateToView('preview', invoice)}
                             title="Preview & print PDF"
                           >
                             <Eye size={14} aria-hidden="true" />
@@ -549,8 +862,12 @@ export function InvoicesPage() {
                                   type="button"
                                   className="btn btn-ghost btn-sm"
                                   onClick={() => {
-                                    setActiveInvoice(invoice);
-                                    setViewMode('edit');
+                                    writeOpenEditorSession(userId, companyId, {
+                                      mode: 'edit',
+                                      invoiceId: invoice.id,
+                                      updatedAt: new Date().toISOString(),
+                                    });
+                                    navigateToView('edit', invoice);
                                   }}
                                   title="Edit draft"
                                 >
@@ -606,6 +923,7 @@ export function InvoicesPage() {
           onClose={() => setPaymentTarget(null)}
         />
       )}
+      {renderDeleteModal()}
     </div>
   );
 }

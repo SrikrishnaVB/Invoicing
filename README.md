@@ -1,4 +1,4 @@
-# Ledgerly — Small Company Invoicing App (Phases 1–5)
+# BillMint — Small Company Invoicing App (Phases 1–5)
 
 A responsive small-company invoicing web application built with **Vite**, **React**, and **TypeScript**, designed for **Supabase** (Auth, Postgres with Row Level Security) and **Cloudflare Pages**.
 
@@ -14,7 +14,7 @@ A responsive small-company invoicing web application built with **Vite**, **Reac
 
 - Supabase Auth and Row Level Security (RLS) are enabled (`AUTH_ENABLED = true` in `src/config/auth.ts`).
 - Supabase is the source of truth for all company data: company profile & settings, customers, invoices, line items, payments, invoice statuses, and invoice edit history.
-- All company data is protected by Postgres RLS policies (`auth.uid() is not null` for authenticated company users) and loaded directly for the single company on sign-in across devices and sessions.
+- All company data is protected by Postgres RLS policies (`owner_id = auth.uid()` on `companies` and `public.owns_company(company_id)` on all child tables and Storage) and loaded strictly for the signed-in account's own company across devices and sessions.
 - Disable public self-sign-ups in Supabase **Authentication → Sign In / Providers → Email** so only users deliberately added by the company can sign in.
 - Never place `service_role` keys or server secrets in `VITE_*` variables or browser code.
 

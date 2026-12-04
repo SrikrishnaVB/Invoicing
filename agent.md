@@ -1,4 +1,4 @@
-# Agent Context — Ledgerly Invoicing App (`d:\Invoicing`)
+# Agent Context — BillMint Invoicing App (`d:\Invoicing`)
 
 ## 1. Project Overview
 - **Stack**: Vite 6, React 19, TypeScript (`~5.7.2`), React Router v7, `@supabase/supabase-js`, `jspdf`, `html2canvas`, `qrcode`, `lucide-react`.
@@ -11,7 +11,7 @@
 - `src/config/auth.ts`: `AUTH_ENABLED = true` (uses Supabase Auth + RLS as the source of truth).
 - `src/config/env.ts`: Reads `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (`supabaseConfig`). Never put `service_role` keys or server secrets in `VITE_*` variables.
 - `src/lib/supabase.ts`: Browser Supabase client.
-- `src/contexts/AuthContext.tsx`: Single-company session & profile loader (`AuthProvider`, `useAuth`). Loads the single row from `public.companies` after sign-in (`ready` -> Dashboard, or `needs_company_setup` -> `CompanySetupPage`). No `company_members` or role system.
+- `src/contexts/AuthContext.tsx`: Per-account company loader (`AuthProvider`, `useAuth`). Loads the company where `owner_id = user.id` after sign-in (`ready` -> Dashboard, or `needs_company_setup` -> `CompanySetupPage`). Never falls back to loading another account's company. No `company_members` or role system.
 - `src/App.tsx`: Routes (`/`, `/invoices`, `/customers`, `/settings`) and auth/setup/error states.
 - `src/pages/SignInPage.tsx`: Email/password sign-in (no public sign-up form).
 - `src/pages/CompanySetupPage.tsx`: Initializes the single company via `create_single_company` RPC when `public.companies` is empty.
@@ -44,7 +44,9 @@ All schema, RLS, RPC, index, and security migrations (`0001` through `0011`) are
 8. `0008_supabase_storage_polish.sql` — optional IRP fields (`irn`, `ack_no`, `ack_date`, `signed_qr_code`) and query indexes.
 9. `0009_company_members_self_select.sql` — intermediate membership policy.
 10. `0010_single_company_auth.sql` — `create_single_company` RPC, single-company `authenticated` RLS across all tables, drops `company_members` and old role/membership functions, grants table permissions to `authenticated`, and runs `notify pgrst, 'reload schema';`.
-11. `0011_security_and_rls_polish.sql` — pins `search_path` on `set_updated_at`, revokes `anon` function/table privileges, updates RLS policies to `(select auth.uid()) is not null` and fixes `invoice_payments.company_id`, and adds foreign key indexes.
+11. `0011_company_owner_isolation.sql` — adds `owner_id` on `companies`, `create_owned_company` RPC, `owns_company(company_id)` RLS policies across all tables and Storage (`invoices` bucket), and immutability triggers preventing `owner_id`/`company_id` changes on `UPDATE`.
+12. `0012_create_single_company_invoker.sql` — adds `SECURITY INVOKER` `public.create_single_company(...)` RPC (subject to RLS, granted only to `authenticated`, sets `owner_id = auth.uid()` and blocks duplicate companies per user), plus `notify pgrst, 'reload schema';`.
+13. `0013_company_gst_rates.sql` — adds `gst_rates numeric[]` column on `public.companies` for configurable GST slab dropdown options.
 
 ## 4. Non-Negotiable Constraints
 - **PDF/Print Layout**: The A4 portrait PDF/Print layout is already solved — do not redesign or alter it unless explicitly requested.
