@@ -50,9 +50,9 @@ function addCanvasToPdfPage(
   if (!isFirstPage) {
     pdf.addPage('a4', 'portrait');
   }
-  const imgData = canvas.toDataURL('image/png');
+  const imgData = canvas.toDataURL('image/jpeg', 0.92);
   const heightMm = (canvas.height * PRINTABLE_WIDTH_MM) / canvas.width;
-  pdf.addImage(imgData, 'PNG', MARGIN_MM, MARGIN_MM, PRINTABLE_WIDTH_MM, heightMm);
+  pdf.addImage(imgData, 'JPEG', MARGIN_MM, MARGIN_MM, PRINTABLE_WIDTH_MM, heightMm, undefined, 'FAST');
 }
 
 /**
@@ -100,10 +100,20 @@ export async function buildInvoicePdf(sourceElement: HTMLElement): Promise<jsPDF
         orientation: 'portrait',
         unit: 'mm',
         format: 'a4',
+        compress: true,
       });
 
-      const imgData = canvas.toDataURL('image/png');
-      pdf.addImage(imgData, 'PNG', MARGIN_MM, MARGIN_MM, PRINTABLE_WIDTH_MM, renderedHeightMm);
+      const imgData = canvas.toDataURL('image/jpeg', 0.92);
+      pdf.addImage(
+        imgData,
+        'JPEG',
+        MARGIN_MM,
+        MARGIN_MM,
+        PRINTABLE_WIDTH_MM,
+        renderedHeightMm,
+        undefined,
+        'FAST',
+      );
       return pdf;
     }
 
@@ -155,6 +165,7 @@ export async function buildInvoicePdf(sourceElement: HTMLElement): Promise<jsPDF
       orientation: 'portrait',
       unit: 'mm',
       format: 'a4',
+      compress: true,
     });
 
     for (let p = 0; p < pages.length; p++) {
