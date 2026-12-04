@@ -49,17 +49,55 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
     error,
   } = await supabase.auth.getSession();
   if (error || !session?.access_token) {
-    throw new Error('Sign in to Supabase to use Zoho WorkDrive.');
+    throw new Error('Sign in to BillMint to use Zoho WorkDrive.');
   }
   return {
     Authorization: `Bearer ${session.access_token}`,
-    apikey: supabaseConfig.publishableKey,
     'Content-Type': 'application/json',
   };
 }
 
-function getEdgeFunctionUrl(query = ''): string {
-  return `${supabaseConfig.url}/functions/v1/cloud-storage${query}`;
+function getApiUrl(query = ''): string {
+  return `/api/cloud-storage${query}`;
+}
+
+async function callWorkDriveApi<T>(
+  input: string,
+  init: RequestInit,
+  fallbackMessage: string,
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(input, init);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : 'Network error';
+    throw new Error(
+      `Unable to reach the Zoho WorkDrive API route (/api/cloud-storage): ${detail}. Ensure the Vercel API routes are deployed.`,
+    );
+  }
+
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      if (res.status === 404) {
+        throw new Error(
+          'Zoho WorkDrive API route (/api/cloud-storage) was not found. On local dev run "vercel dev", or redeploy to Vercel with the /api directory.',
+        );
+      }
+      throw new Error(`${fallbackMessage} (HTTP ${res.status}).`);
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(
+      typeof data.error === 'string' && data.error ? data.error : `${fallbackMessage} (HTTP ${res.status}).`,
+    );
+  }
+
+  return data as T;
 }
 
 async function blobToBase64(blob: Blob): Promise<string> {
@@ -80,78 +118,51 @@ export async function getZohoWorkDriveStatus(
     return DEFAULT_WORKDRIVE_STATUS;
   }
   const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl('?action=status'), {
-    method: 'GET',
-    headers,
-  });
-  const data = (await res.json()) as { connection?: CloudConnectionStatus; error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to load Zoho WorkDrive status.');
-  }
+  const data = await callWorkDriveApi<{ connection?: CloudConnectionStatus }>(
+    getApiUrl('?action=status'),
+    { method: 'GET', headers },
+    'Unable to load Zoho WorkDrive status',
+  );
   return data.connection ?? DEFAULT_WORKDRIVE_STATUS;
 }
 
-export async function connectZohoWorkDrive(accountsDomain: string): Promise<void> {
-  const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      action: 'start_oauth',
-      accountsDomain,
-      redirectOrigin: window.location.origin,
-    }),
-  });
-  const data = (await res.json()) as { authUrl?: string; error?: string };
-  if (!res.ok || !data.authUrl) {
-    throw new Error(data.error || 'Unable to start Zoho WorkDrive connection.');
+export async function connectZohoWorkDrive(
+  accountsDomain: string,
+  returnTo?: string,
+): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase || !supabaseConfig.isConfigured) {
+    throw new Error('Supabase is not configured.');
+  }
+  const {
+    data: { session },
+    error,
+  } = await supabase.auth.getSession();
+  if (error || !session?.access_token) {
+    throw new Error('Sign in to BillMint before connecting Zoho WorkDrive.');
   }
 
-  const popup = window.open(
-    data.authUrl,
-    'ledgerly_oauth_zoho_workdrive',
-    'width=540,height=680,menubar=no,toolbar=no',
-  );
-  if (!popup) {
-    throw new Error('Popup blocked. Please allow popups for this site and try again.');
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    const timer = window.setInterval(() => {
-      if (popup.closed) {
-        window.clearInterval(timer);
-        window.removeEventListener('message', onMessage);
-        resolve();
-      }
-    }, 400);
-
-    const onMessage = (event: MessageEvent) => {
-      const payload = event.data as { type?: string; ok?: boolean; error?: string } | null;
-      if (!payload || payload.type !== 'ledgerly-cloud-oauth') return;
-      window.clearInterval(timer);
-      window.removeEventListener('message', onMessage);
-      if (payload.ok) {
-        resolve();
-      } else {
-        reject(new Error(payload.error || 'Zoho WorkDrive authorization failed.'));
-      }
-    };
-
-    window.addEventListener('message', onMessage);
+  const targetPath = returnTo || window.location.pathname || '/settings';
+  const params = new URLSearchParams({
+    token: session.access_token,
+    dc: accountsDomain,
+    returnTo: targetPath,
   });
+
+  window.location.assign(`/api/zoho/connect?${params.toString()}`);
 }
 
 export async function listZohoWorkDriveFolders(): Promise<WorkDriveFolderOption[]> {
   const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ action: 'list_folders' }),
-  });
-  const data = (await res.json()) as { folders?: WorkDriveFolderOption[]; error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to load Zoho WorkDrive folders.');
-  }
+  const data = await callWorkDriveApi<{ folders?: WorkDriveFolderOption[] }>(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'list_folders' }),
+    },
+    'Unable to load Zoho WorkDrive folders',
+  );
   return data.folders ?? [];
 }
 
@@ -160,28 +171,28 @@ export async function setZohoWorkDriveFolder(
   folderName: string,
 ): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ action: 'set_folder', folderId, folderName }),
-  });
-  const data = (await res.json()) as { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to save destination folder.');
-  }
+  await callWorkDriveApi(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'set_folder', folderId, folderName }),
+    },
+    'Unable to save destination folder',
+  );
 }
 
 export async function disconnectZohoWorkDrive(): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ action: 'disconnect' }),
-  });
-  const data = (await res.json()) as { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to disconnect Zoho WorkDrive.');
-  }
+  await callWorkDriveApi(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'disconnect' }),
+    },
+    'Unable to disconnect Zoho WorkDrive',
+  );
 }
 
 export async function uploadInvoicePdfToWorkDrive(params: {
@@ -204,17 +215,7 @@ export async function uploadInvoicePdfToWorkDrive(params: {
   const fileName = buildInvoicePdfFilename(params.invoice.invoice_number, params.invoice.buyer_name);
   const pdfBase64 = await blobToBase64(params.pdfBlob);
 
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      action: 'upload',
-      invoiceId: params.invoice.id,
-      fileName,
-      pdfBase64,
-    }),
-  });
-  const data = (await res.json()) as {
+  const data = await callWorkDriveApi<{
     cloud_provider?: CloudProvider;
     cloud_file_id?: string;
     cloud_file_url?: string;
@@ -223,11 +224,20 @@ export async function uploadInvoicePdfToWorkDrive(params: {
     cloud_upload_status?: 'uploaded' | 'failed';
     cloud_upload_error?: string;
     cloud_uploaded_at?: string;
-    error?: string;
-  };
-  if (!res.ok) {
-    throw new Error(data.error || 'Zoho WorkDrive upload failed.');
-  }
+  }>(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'upload',
+        invoiceId: params.invoice.id,
+        fileName,
+        pdfBase64,
+      }),
+    },
+    'Zoho WorkDrive upload failed',
+  );
   return {
     cloud_provider: data.cloud_provider ?? 'zoho_workdrive',
     cloud_file_id: data.cloud_file_id ?? '',
@@ -242,13 +252,13 @@ export async function uploadInvoicePdfToWorkDrive(params: {
 
 export async function deleteWorkDriveFile(fileId: string): Promise<void> {
   const headers = await getAuthHeaders();
-  const res = await fetch(getEdgeFunctionUrl(), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ action: 'delete_file', fileId }),
-  });
-  const data = (await res.json()) as { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Unable to delete linked Zoho WorkDrive file.');
-  }
+  await callWorkDriveApi(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'delete_file', fileId }),
+    },
+    'Unable to delete linked Zoho WorkDrive file',
+  );
 }

@@ -1,15 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" fill="none">
-  <rect width="36" height="36" rx="9" fill="#0F3D2E" />
+  <rect width="36" height="36" rx="9" fill="#111111" />
   <path
     d="M11 8.5h9.5L25 13v14.5a1.5 1.5 0 0 1-1.5 1.5h-12.5A1.5 1.5 0 0 1 9.5 27.5v-17.5A1.5 1.5 0 0 1 11 8.5Z"
     fill="#FFFFFF"
     fill-opacity="0.96"
   />
-  <path d="M20.5 8.5V13H25" fill="#A7F3D0" />
-  <rect x="12.5" y="16" width="8.5" height="1.8" rx="0.9" fill="#0F3D2E" />
-  <rect x="12.5" y="19.8" width="6.2" height="1.8" rx="0.9" fill="#0F3D2E" fill-opacity="0.7" />
+  <path d="M20.5 8.5V13H25" fill="#D4D4D4" />
+  <rect x="12.5" y="16" width="8.5" height="1.8" rx="0.9" fill="#111111" />
+  <rect x="12.5" y="19.8" width="6.2" height="1.8" rx="0.9" fill="#111111" fill-opacity="0.65" />
   <path
     d="M21.5 25.5c3.2 0 5.5-2.1 5.5-5.3-3.2 0-5.5 2.1-5.5 5.3Z"
-    fill="#34D399"
+    fill="#737373"
   />
 </svg>

@@ -240,6 +240,10 @@ drop policy if exists "Authenticated users can view customers" on public.custome
 drop policy if exists "Authenticated users can insert customers" on public.customers;
 drop policy if exists "Authenticated users can update customers" on public.customers;
 drop policy if exists "Authenticated users can delete customers" on public.customers;
+drop policy if exists "Owners can view own customers" on public.customers;
+drop policy if exists "Owners can insert own customers" on public.customers;
+drop policy if exists "Owners can update own customers" on public.customers;
+drop policy if exists "Owners can delete own customers" on public.customers;
 
 create policy "Owners can view own customers"
 on public.customers
@@ -273,6 +277,10 @@ drop policy if exists "Authenticated users can view invoices" on public.invoices
 drop policy if exists "Authenticated users can insert invoices" on public.invoices;
 drop policy if exists "Authenticated users can update invoices" on public.invoices;
 drop policy if exists "Authenticated users can delete invoices" on public.invoices;
+drop policy if exists "Owners can view own invoices" on public.invoices;
+drop policy if exists "Owners can insert own invoices" on public.invoices;
+drop policy if exists "Owners can update own invoices" on public.invoices;
+drop policy if exists "Owners can delete own invoices" on public.invoices;
 
 create policy "Owners can view own invoices"
 on public.invoices
@@ -306,6 +314,10 @@ using (public.owns_company(company_id));
 alter table public.invoice_items enable row level security;
 
 drop policy if exists "Authenticated users can manage non-cancelled invoice items" on public.invoice_items;
+drop policy if exists "Owners can view own invoice items" on public.invoice_items;
+drop policy if exists "Owners can insert own non-cancelled invoice items" on public.invoice_items;
+drop policy if exists "Owners can update own non-cancelled invoice items" on public.invoice_items;
+drop policy if exists "Owners can delete own non-cancelled invoice items" on public.invoice_items;
 
 create policy "Owners can view own invoice items"
 on public.invoice_items
@@ -369,6 +381,8 @@ alter table public.invoice_payments enable row level security;
 
 drop policy if exists "Authenticated users can view payments" on public.invoice_payments;
 drop policy if exists "Authenticated users can record payments" on public.invoice_payments;
+drop policy if exists "Owners can view own payments" on public.invoice_payments;
+drop policy if exists "Owners can insert own payments" on public.invoice_payments;
 
 create policy "Owners can view own payments"
 on public.invoice_payments
@@ -395,6 +409,8 @@ alter table public.invoice_activities enable row level security;
 
 drop policy if exists "Authenticated users can view invoice activities" on public.invoice_activities;
 drop policy if exists "Authenticated users can insert invoice activities" on public.invoice_activities;
+drop policy if exists "Owners can view own invoice activities" on public.invoice_activities;
+drop policy if exists "Owners can insert own invoice activities" on public.invoice_activities;
 
 create policy "Owners can view own invoice activities"
 on public.invoice_activities

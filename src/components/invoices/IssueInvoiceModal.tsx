@@ -3,9 +3,11 @@ import { Cloud, CheckCircle2, FolderOpen, Link2, Send, X } from 'lucide-react';
 import {
   connectZohoWorkDrive,
   getZohoWorkDriveStatus,
+  listZohoWorkDriveFolders,
+  setZohoWorkDriveFolder,
   ZOHO_DATA_CENTERS,
 } from '../../services/cloudStorageService';
-import type { CloudConnectionStatus, CloudProvider } from '../../types/domain';
+import type { CloudConnectionStatus, CloudProvider, WorkDriveFolderOption } from '../../types/domain';
 
 interface IssueInvoiceModalProps {
   invoiceNumber: string;
@@ -27,6 +29,9 @@ export function IssueInvoiceModal({
   const [issueMode, setIssueMode] = useState<'issue_only' | 'issue_and_upload'>('issue_only');
   const [accountsDomain, setAccountsDomain] = useState('https://accounts.zoho.in');
   const [connecting, setConnecting] = useState(false);
+  const [folders, setFolders] = useState<WorkDriveFolderOption[]>([]);
+  const [loadingFolders, setLoadingFolders] = useState(false);
+  const [savingFolder, setSavingFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,6 +42,13 @@ export function IssueInvoiceModal({
       setStatus(conn);
       if (conn.accounts_domain) {
         setAccountsDomain(conn.accounts_domain);
+      }
+      if (conn.connected && !conn.folder_id) {
+        setLoadingFolders(true);
+        listZohoWorkDriveFolders()
+          .then((list) => setFolders(list))
+          .catch(() => setFolders([]))
+          .finally(() => setLoadingFolders(false));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to check Zoho WorkDrive status.');
@@ -56,18 +68,38 @@ export function IssueInvoiceModal({
     setError(null);
     setConnecting(true);
     try {
-      await connectZohoWorkDrive(accountsDomain);
-      await loadStatus();
+      await connectZohoWorkDrive(accountsDomain, '/invoices');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to connect Zoho WorkDrive.');
-    } finally {
       setConnecting(false);
+    }
+  };
+
+  const handleSelectFolder = async (folderId: string) => {
+    if (!folderId) return;
+    const match = folders.find((f) => f.id === folderId);
+    const folderName = match
+      ? `${match.team_name ? `${match.team_name} / ` : ''}${match.name}`
+      : folderId;
+    setError(null);
+    setSavingFolder(true);
+    try {
+      await setZohoWorkDriveFolder(folderId, folderName);
+      await loadStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save destination folder.');
+    } finally {
+      setSavingFolder(false);
     }
   };
 
   const handleConfirm = async () => {
     if (issueMode === 'issue_and_upload' && !isConnected) {
       setError('Connect Zoho WorkDrive first, or choose "Issue only".');
+      return;
+    }
+    if (issueMode === 'issue_and_upload' && !status?.folder_id) {
+      setError('Select a destination folder in Zoho WorkDrive before uploading.');
       return;
     }
     setError(null);
@@ -198,20 +230,41 @@ export function IssueInvoiceModal({
                 )}
 
                 {issueMode === 'issue_and_upload' && !loadingStatus && isConnected && (
-                  <div style={{ fontSize: 13, color: '#15803d', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 13, color: '#15803d', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <CheckCircle2 size={14} aria-hidden="true" />
                       <span>
                         Connected{status?.account_label ? `: ${status.account_label}` : ''}
                       </span>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
-                      <FolderOpen size={14} aria-hidden="true" />
-                      <span>
-                        Destination folder:{' '}
-                        <strong>{status?.folder_name || 'Set in Settings → Zoho WorkDrive'}</strong>
-                      </span>
-                    </div>
+                    {status?.folder_id ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-secondary)' }}>
+                        <FolderOpen size={14} aria-hidden="true" />
+                        <span>
+                          Destination folder: <strong>{status.folder_name || status.folder_id}</strong>
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="form-field" style={{ marginTop: 4 }}>
+                        <label htmlFor="issue-workdrive-folder">Select Destination Folder</label>
+                        <select
+                          id="issue-workdrive-folder"
+                          value=""
+                          onChange={(e) => void handleSelectFolder(e.target.value)}
+                          disabled={loadingFolders || savingFolder || submitting}
+                        >
+                          <option value="">
+                            {loadingFolders ? 'Loading folders...' : 'Choose a Zoho WorkDrive folder...'}
+                          </option>
+                          {folders.map((folder) => (
+                            <option key={folder.id} value={folder.id}>
+                              {folder.team_name ? `${folder.team_name} / ` : ''}
+                              {folder.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

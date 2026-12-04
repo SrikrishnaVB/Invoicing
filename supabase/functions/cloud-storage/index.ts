@@ -1,8 +1,7 @@
-// Supabase Edge Function: Server-side Zoho WorkDrive OAuth, Folder Listing, Upload & Delete
+// Supabase Edge Function: Per-Account Zoho WorkDrive OAuth, Folder Listing, Upload & Delete
 // Secrets required in Supabase Edge Function Secrets (never in browser code):
 //   SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 //   ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET
-//   Optional: ZOHO_WORKDRIVE_FOLDER_ID (fallback if no folder selected in Settings)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.49.1';
 
@@ -160,8 +159,9 @@ function buildZohoAuthorizeUrl(
     client_id: clientId,
     redirect_uri: redirectUri,
     response_type: 'code',
+    // Minimal WorkDrive scopes for folder listing, PDF upload/update, and delete
     scope:
-      'WorkDrive.team.READ,WorkDrive.workspace.READ,WorkDrive.files.READ,WorkDrive.files.CREATE,WorkDrive.files.UPDATE,WorkDrive.files.DELETE,ZohoFiles.files.ALL',
+      'WorkDrive.team.READ,WorkDrive.workspace.READ,WorkDrive.files.READ,WorkDrive.files.CREATE,WorkDrive.files.UPDATE,WorkDrive.files.DELETE',
     access_type: 'offline',
     prompt: 'consent',
     state,
@@ -213,40 +213,53 @@ async function exchangeZohoCode(
     refresh_token: (data.refresh_token as string) || '',
     expires_at: new Date(Date.now() + (Number(data.expires_in) || 3600) * 1000).toISOString(),
     account_label: accountLabel,
-    metadata: {
-      accounts_domain: accountsDomain,
-      api_domain: data.api_domain || '',
-      workdrive_base: workdriveBase,
-    },
+    accounts_domain: accountsDomain,
+    api_domain: (data.api_domain as string) || '',
+    workdrive_base: workdriveBase,
   };
 }
 
 async function getValidWorkDriveSession(
   service: ReturnType<typeof getServiceClient>,
+  ownerId: string,
   companyId: string,
 ) {
-  const { data: conn, error } = await service
-    .from('cloud_connections')
+  const { data: conn, error: connErr } = await service
+    .from('zoho_workdrive_connections')
     .select('*')
+    .eq('owner_id', ownerId)
     .eq('company_id', companyId)
-    .eq('provider', PROVIDER)
     .maybeSingle();
 
-  if (error || !conn) {
+  if (connErr || !conn) {
     throw new Error('Zoho WorkDrive is not connected. Connect it in Settings or the Issue dialog.');
   }
 
-  const meta = (conn.metadata ?? {}) as Record<string, string>;
-  const accountsDomain = normalizeAccountsDomain(meta.accounts_domain);
-  const workdriveBase =
-    meta.workdrive_base || deriveWorkDriveApiBase(accountsDomain, meta.api_domain);
+  const { data: tok, error: tokErr } = await service
+    .from('zoho_workdrive_tokens')
+    .select('*')
+    .eq('connection_id', conn.id)
+    .eq('owner_id', ownerId)
+    .maybeSingle();
 
-  const expiresMs = conn.expires_at ? Date.parse(conn.expires_at) : 0;
-  if (conn.access_token && expiresMs > Date.now() + 60_000) {
-    return { accessToken: conn.access_token as string, workdriveBase, meta, connId: conn.id };
+  if (tokErr || !tok) {
+    throw new Error('Zoho WorkDrive tokens not found. Please reconnect in Settings.');
   }
 
-  if (!conn.refresh_token) {
+  const accountsDomain = normalizeAccountsDomain(conn.accounts_domain);
+  const workdriveBase =
+    (tok.workdrive_base as string) || deriveWorkDriveApiBase(accountsDomain, tok.api_domain);
+
+  const expiresMs = tok.expires_at ? Date.parse(tok.expires_at) : 0;
+  if (tok.access_token && expiresMs > Date.now() + 60_000) {
+    return {
+      accessToken: tok.access_token as string,
+      workdriveBase,
+      conn,
+    };
+  }
+
+  if (!tok.refresh_token) {
     throw new Error('Zoho WorkDrive session expired. Please reconnect in Settings.');
   }
 
@@ -254,7 +267,7 @@ async function getValidWorkDriveSession(
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
-      refresh_token: conn.refresh_token,
+      refresh_token: tok.refresh_token,
       client_id: getEnv('ZOHO_CLIENT_ID'),
       client_secret: getEnv('ZOHO_CLIENT_SECRET'),
       grant_type: 'refresh_token',
@@ -267,20 +280,24 @@ async function getValidWorkDriveSession(
 
   const nextExpires = new Date(Date.now() + (Number(data.expires_in) || 3600) * 1000).toISOString();
   await service
-    .from('cloud_connections')
+    .from('zoho_workdrive_tokens')
     .update({
       access_token: data.access_token,
       expires_at: nextExpires,
     })
-    .eq('id', conn.id);
+    .eq('connection_id', conn.id)
+    .eq('owner_id', ownerId);
 
-  return { accessToken: data.access_token as string, workdriveBase, meta, connId: conn.id };
+  return {
+    accessToken: data.access_token as string,
+    workdriveBase,
+    conn,
+  };
 }
 
 async function listWorkDriveFolders(accessToken: string, workdriveBase: string) {
   const folders: Array<{ id: string; name: string; team_name?: string }> = [];
 
-  // 1. Fetch user info to get ZUID -> teams
   const meRes = await fetch(`${workdriveBase}/api/v1/users/me`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
@@ -290,7 +307,6 @@ async function listWorkDriveFolders(accessToken: string, workdriveBase: string) 
     throw new Error('Unable to read Zoho WorkDrive user profile.');
   }
 
-  // Try private space (My Folders)
   const privRes = await fetch(`${workdriveBase}/api/v1/users/${userId}/privatespace`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
@@ -318,7 +334,6 @@ async function listWorkDriveFolders(accessToken: string, workdriveBase: string) 
     }
   }
 
-  // 2. Fetch Teams & Team Folders
   const teamsRes = await fetch(`${workdriveBase}/api/v1/users/${userId}/teams`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
@@ -369,40 +384,46 @@ Deno.serve(async (req: Request) => {
 
       const state = await verifyState(stateToken);
       const companyId = state.companyId as string;
+      const userId = state.userId as string;
       const accountsDomain = normalizeAccountsDomain(state.accountsDomain);
       const redirectOrigin = (state.redirectOrigin as string) || '*';
 
       const tokens = await exchangeZohoCode(accountsDomain, code, getCallbackUrl(req));
       const service = getServiceClient();
 
-      // Preserve existing folder selection if reconnecting
-      const { data: existingConn } = await service
-        .from('cloud_connections')
-        .select('metadata')
-        .eq('company_id', companyId)
-        .eq('provider', PROVIDER)
-        .maybeSingle();
+      // Upsert per-account connection metadata
+      const { data: connRow, error: connErr } = await service
+        .from('zoho_workdrive_connections')
+        .upsert(
+          {
+            owner_id: userId,
+            company_id: companyId,
+            account_label: tokens.account_label,
+            accounts_domain: tokens.accounts_domain,
+          },
+          { onConflict: 'owner_id' },
+        )
+        .select('id')
+        .single();
 
-      const prevMeta = (existingConn?.metadata ?? {}) as Record<string, string>;
-      const mergedMeta = {
-        ...prevMeta,
-        ...tokens.metadata,
-      };
+      if (connErr || !connRow) throw new Error(connErr?.message || 'Failed to save connection.');
 
-      const { error: upsertError } = await service.from('cloud_connections').upsert(
-        {
-          company_id: companyId,
-          provider: PROVIDER,
-          account_label: tokens.account_label,
-          access_token: tokens.access_token,
-          refresh_token: tokens.refresh_token,
-          expires_at: tokens.expires_at,
-          metadata: mergedMeta,
-        },
-        { onConflict: 'company_id,provider' },
-      );
+      const { error: tokErr } = await service
+        .from('zoho_workdrive_tokens')
+        .upsert(
+          {
+            connection_id: connRow.id,
+            owner_id: userId,
+            access_token: tokens.access_token,
+            refresh_token: tokens.refresh_token,
+            expires_at: tokens.expires_at,
+            api_domain: tokens.api_domain,
+            workdrive_base: tokens.workdrive_base,
+          },
+          { onConflict: 'connection_id' },
+        );
 
-      if (upsertError) throw new Error(upsertError.message);
+      if (tokErr) throw new Error(tokErr.message);
 
       return htmlResponse(`<!doctype html><html><body><script>
         if (window.opener) {
@@ -430,23 +451,22 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === 'GET' && queryAction === 'status') {
       const { data, error } = await service
-        .from('cloud_connections')
-        .select('provider, account_label, metadata, updated_at')
+        .from('zoho_workdrive_connections')
+        .select('account_label, accounts_domain, folder_id, folder_name, updated_at')
+        .eq('owner_id', user.id)
         .eq('company_id', company.id)
-        .eq('provider', PROVIDER)
         .maybeSingle();
 
       if (error) throw new Error(error.message);
 
-      const meta = (data?.metadata ?? {}) as Record<string, string>;
       return jsonResponse({
         connection: {
           provider: PROVIDER,
           connected: Boolean(data),
           account_label: data?.account_label ?? '',
-          accounts_domain: meta.accounts_domain ?? 'https://accounts.zoho.in',
-          folder_id: meta.folder_id ?? '',
-          folder_name: meta.folder_name ?? '',
+          accounts_domain: data?.accounts_domain ?? 'https://accounts.zoho.in',
+          folder_id: data?.folder_id ?? '',
+          folder_name: data?.folder_name ?? '',
           updated_at: data?.updated_at ?? null,
         },
       });
@@ -474,7 +494,11 @@ Deno.serve(async (req: Request) => {
     }
 
     if (action === 'list_folders') {
-      const { accessToken, workdriveBase } = await getValidWorkDriveSession(service, company.id);
+      const { accessToken, workdriveBase } = await getValidWorkDriveSession(
+        service,
+        user.id,
+        company.id,
+      );
       const folders = await listWorkDriveFolders(accessToken, workdriveBase);
       return jsonResponse({ folders });
     }
@@ -484,37 +508,33 @@ Deno.serve(async (req: Request) => {
       const folderName = typeof body.folderName === 'string' ? body.folderName.trim() : '';
       if (!folderId) return jsonResponse({ error: 'Folder ID is required.' }, 400);
 
-      const { data: conn, error: connErr } = await service
-        .from('cloud_connections')
-        .select('id, metadata')
+      const { data: updated, error: updErr } = await service
+        .from('zoho_workdrive_connections')
+        .update({
+          folder_id: folderId,
+          folder_name: folderName || folderId,
+        })
+        .eq('owner_id', user.id)
         .eq('company_id', company.id)
-        .eq('provider', PROVIDER)
+        .select('folder_id, folder_name')
         .maybeSingle();
 
-      if (connErr || !conn) {
-        return jsonResponse({ error: 'Connect Zoho WorkDrive first.' }, 400);
-      }
-
-      const nextMeta = {
-        ...((conn.metadata ?? {}) as Record<string, string>),
-        folder_id: folderId,
-        folder_name: folderName || folderId,
-      };
-      const { error: updErr } = await service
-        .from('cloud_connections')
-        .update({ metadata: nextMeta })
-        .eq('id', conn.id);
-
       if (updErr) throw new Error(updErr.message);
-      return jsonResponse({ ok: true, folder_id: folderId, folder_name: nextMeta.folder_name });
+      if (!updated) return jsonResponse({ error: 'Connect Zoho WorkDrive first.' }, 400);
+
+      return jsonResponse({
+        ok: true,
+        folder_id: updated.folder_id,
+        folder_name: updated.folder_name,
+      });
     }
 
     if (action === 'disconnect') {
       const { error } = await service
-        .from('cloud_connections')
+        .from('zoho_workdrive_connections')
         .delete()
-        .eq('company_id', company.id)
-        .eq('provider', PROVIDER);
+        .eq('owner_id', user.id)
+        .eq('company_id', company.id);
       if (error) throw new Error(error.message);
       return jsonResponse({ ok: true });
     }
@@ -540,14 +560,17 @@ Deno.serve(async (req: Request) => {
       }
 
       try {
-        const { accessToken, workdriveBase, meta } = await getValidWorkDriveSession(
+        const { accessToken, workdriveBase, conn } = await getValidWorkDriveSession(
           service,
+          user.id,
           company.id,
         );
-        const parentId = meta.folder_id || getEnv('ZOHO_WORKDRIVE_FOLDER_ID');
-        const folderName = meta.folder_name || (parentId ? 'Configured Folder' : '');
+        const parentId = (conn.folder_id as string) || '';
+        const folderName = (conn.folder_name as string) || '';
         if (!parentId) {
-          throw new Error('Select a destination folder in Settings → Zoho WorkDrive before uploading.');
+          throw new Error(
+            'Select a destination folder in Settings → Zoho WorkDrive Backup before uploading.',
+          );
         }
 
         const pdfBytes = Uint8Array.from(atob(pdfBase64), (c) => c.charCodeAt(0));
@@ -566,14 +589,11 @@ Deno.serve(async (req: Request) => {
         const uploadData = await uploadRes.json();
         const uploaded = uploadData?.data?.[0]?.attributes;
         if (!uploadRes.ok || !uploaded?.resource_id) {
-          throw new Error(
-            uploadData?.errors?.[0]?.title || 'Zoho WorkDrive upload failed.',
-          );
+          throw new Error(uploadData?.errors?.[0]?.title || 'Zoho WorkDrive upload failed.');
         }
 
         const fileId = uploaded.resource_id as string;
-        const fileUrl =
-          (uploaded.Permalink as string) || `${workdriveBase}/file/${fileId}`;
+        const fileUrl = (uploaded.Permalink as string) || `${workdriveBase}/file/${fileId}`;
         const now = new Date().toISOString();
 
         const { error: updateError } = await service
@@ -623,7 +643,11 @@ Deno.serve(async (req: Request) => {
       const fileId = body.fileId as string;
       if (!fileId) return jsonResponse({ error: 'Missing fileId.' }, 400);
 
-      const { accessToken, workdriveBase } = await getValidWorkDriveSession(service, company.id);
+      const { accessToken, workdriveBase } = await getValidWorkDriveSession(
+        service,
+        user.id,
+        company.id,
+      );
       const res = await fetch(
         `${workdriveBase}/api/v1/files/${encodeURIComponent(fileId)}`,
         {

@@ -78,6 +78,16 @@ export function SettingsPage() {
   }, [isDevBypass, loadFolders]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const zohoConnected = params.get('zoho_connected');
+    const zohoError = params.get('zoho_error');
+    if (zohoConnected === '1') {
+      setCloudSuccess('Zoho WorkDrive connected. Select a destination folder below.');
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (zohoError) {
+      setCloudError(zohoError);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     void loadCloudConnections();
   }, [loadCloudConnections]);
 
@@ -86,12 +96,9 @@ export function SettingsPage() {
     setCloudSuccess(null);
     setCloudBusy(true);
     try {
-      await connectZohoWorkDrive(accountsDomain);
-      await loadCloudConnections();
-      setCloudSuccess('Zoho WorkDrive connected.');
+      await connectZohoWorkDrive(accountsDomain, '/settings');
     } catch (err) {
       setCloudError(err instanceof Error ? err.message : 'Unable to connect Zoho WorkDrive.');
-    } finally {
       setCloudBusy(false);
     }
   };

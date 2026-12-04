@@ -47,6 +47,7 @@ All schema, RLS, RPC, index, and security migrations (`0001` through `0011`) are
 11. `0011_company_owner_isolation.sql` — adds `owner_id` on `companies`, `create_owned_company` RPC, `owns_company(company_id)` RLS policies across all tables and Storage (`invoices` bucket), and immutability triggers preventing `owner_id`/`company_id` changes on `UPDATE`.
 12. `0012_create_single_company_invoker.sql` — adds `SECURITY INVOKER` `public.create_single_company(...)` RPC (subject to RLS, granted only to `authenticated`, sets `owner_id = auth.uid()` and blocks duplicate companies per user), plus `notify pgrst, 'reload schema';`.
 13. `0013_company_gst_rates.sql` — adds `gst_rates numeric[]` column on `public.companies` for configurable GST slab dropdown options.
+14. `0014_zoho_workdrive_integration.sql` — adds per-account `zoho_workdrive_connections` (RLS `owner_id = auth.uid()`) and server-only `zoho_workdrive_tokens`, plus `cloud_*` columns on `invoices`, paired with same-origin Vercel API routes (`api/cloud-storage.ts`, `api/zoho-callback.ts`, `api/_zohoWorkdrive.ts`).
 
 ## 4. Non-Negotiable Constraints
 - **PDF/Print Layout**: The A4 portrait PDF/Print layout is already solved — do not redesign or alter it unless explicitly requested.

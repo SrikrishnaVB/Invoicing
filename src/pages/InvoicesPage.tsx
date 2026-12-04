@@ -177,6 +177,18 @@ export function InvoicesPage() {
   }, [companyId, isDevBypass, userId]);
 
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const zohoConnected = params.get('zoho_connected');
+    const zohoError = params.get('zoho_error');
+    if (zohoConnected === '1') {
+      setSuccessMessage(
+        'Zoho WorkDrive connected. Your invoice draft is restored — click "Issue Invoice" to finish and upload.',
+      );
+      window.history.replaceState({}, '', window.location.pathname);
+    } else if (zohoError) {
+      setError(zohoError);
+      window.history.replaceState({}, '', window.location.pathname);
+    }
     void loadData();
   }, [loadData]);
 
@@ -456,9 +468,28 @@ export function InvoicesPage() {
     }
   };
 
+  const renderStatusBanners = () => (
+    <>
+      {error && (
+        <div className="alert-box alert-danger" role="alert">
+          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>{error}</div>
+        </div>
+      )}
+
+      {successMessage && (
+        <div className="alert-box alert-success" role="status">
+          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>{successMessage}</div>
+        </div>
+      )}
+    </>
+  );
+
   if (viewMode === 'create' && company) {
     return (
       <>
+        {renderStatusBanners()}
         <InvoiceForm
           userId={userId}
           company={company}
@@ -512,6 +543,7 @@ export function InvoicesPage() {
   if (viewMode === 'edit' && activeInvoice && activeInvoice.status !== 'cancelled' && company) {
     return (
       <>
+        {renderStatusBanners()}
         <InvoiceForm
           userId={userId}
           company={company}
