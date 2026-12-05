@@ -223,6 +223,65 @@ export async function downloadInvoicePdf(
   pdf.save(`${safeName}.pdf`);
 }
 
+export async function shareInvoicePdfToWhatsApp(
+  sourceElement: HTMLElement,
+  options: {
+    fileName: string;
+    invoiceNumber: string;
+    buyerName: string;
+    formattedDate: string;
+    formattedTotal: string;
+    cloudUrl?: string;
+  },
+): Promise<'native' | 'whatsapp_web' | 'cancelled'> {
+  const blob = await buildInvoicePdfBlob(sourceElement);
+  const file = new File([blob], options.fileName, { type: 'application/pdf' });
+
+  const lines = [
+    `Invoice ${options.invoiceNumber}`,
+    options.buyerName ? `Customer: ${options.buyerName}` : '',
+    `Date: ${options.formattedDate}`,
+    `Amount: ${options.formattedTotal}`,
+    options.cloudUrl ? `PDF Link: ${options.cloudUrl}` : '',
+  ].filter(Boolean);
+  const text = lines.join('\n');
+
+  if (
+    typeof navigator !== 'undefined' &&
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function' &&
+    navigator.canShare({ files: [file] })
+  ) {
+    try {
+      await navigator.share({
+        files: [file],
+        title: `Invoice ${options.invoiceNumber}`,
+        text,
+      });
+      return 'native';
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // Fall through to WhatsApp Web fallback if native share fails
+    }
+  }
+
+  // Desktop / fallback: download the PDF and open WhatsApp with the invoice summary
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = options.fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  window.open(waUrl, '_blank', 'noopener,noreferrer');
+  return 'whatsapp_web';
+}
+
 /**
  * Prints the exact same rendered A4 PDF via a hidden iframe so Print and
  * Download PDF produce identical output without browser headers, dates,

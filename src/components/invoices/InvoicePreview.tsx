@@ -12,16 +12,22 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  MessageCircle,
   Printer,
   RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { INVOICE_STATUS_LABELS } from '../../data/sampleDashboard';
+import { buildInvoicePdfFilename } from '../../services/cloudStorageService';
 import type { CloudProvider, Invoice } from '../../types/domain';
 import { amountInWords, formatCurrency } from '../../utils/currency';
 import { formatInvoiceDate } from '../../utils/dateFormat';
-import { downloadInvoicePdf, printInvoicePdf } from '../../utils/invoicePdf';
+import {
+  downloadInvoicePdf,
+  printInvoicePdf,
+  shareInvoicePdfToWhatsApp,
+} from '../../utils/invoicePdf';
 import { getRemainingBalance } from '../../utils/invoiceTotals';
 
 interface InvoicePreviewProps {
@@ -58,6 +64,8 @@ export function InvoicePreview({
   const sheetRef = useRef<HTMLElement | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
+  const [sharingWhatsApp, setSharingWhatsApp] = useState(false);
+  const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
   const [uploadingCloud, setUploadingCloud] = useState(false);
   const [officialQrDataUrl, setOfficialQrDataUrl] = useState<string>('');
   const triggeredAutoUploadRef = useRef<string | null>(null);
@@ -127,12 +135,36 @@ export function InvoicePreview({
   };
 
   const handlePrintPdf = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf) return;
+    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
     setPrintingPdf(true);
     try {
       await printInvoicePdf(sheetRef.current);
     } finally {
       setPrintingPdf(false);
+    }
+  };
+
+  const handleShareWhatsApp = async () => {
+    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
+    setSharingWhatsApp(true);
+    setWhatsAppNotice(null);
+    try {
+      const fileName = buildInvoicePdfFilename(invoice.invoice_number, invoice.buyer_name);
+      const result = await shareInvoicePdfToWhatsApp(sheetRef.current, {
+        fileName,
+        invoiceNumber: invoice.invoice_number,
+        buyerName: invoice.buyer_name,
+        formattedDate: formatInvoiceDate(invoice.invoice_date),
+        formattedTotal: formatCurrency(invoice.grand_total, currency),
+        cloudUrl: invoice.cloud_file_url || undefined,
+      });
+      if (result === 'whatsapp_web') {
+        setWhatsAppNotice(
+          `Downloaded "${fileName}" and opened WhatsApp — attach the downloaded PDF in your chat.`,
+        );
+      }
+    } finally {
+      setSharingWhatsApp(false);
     }
   };
   const remaining = getRemainingBalance(invoice.grand_total, invoice.amount_paid);
@@ -260,9 +292,18 @@ export function InvoicePreview({
           )}
           <button
             type="button"
+            className="btn btn-ghost"
+            onClick={() => void handleShareWhatsApp()}
+            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
+          >
+            <MessageCircle size={15} aria-hidden="true" />
+            <span>{sharingWhatsApp ? 'Preparing PDF...' : 'Share to WhatsApp'}</span>
+          </button>
+          <button
+            type="button"
             className="btn btn-primary"
             onClick={() => void handleDownloadPdf()}
-            disabled={downloadingPdf || printingPdf}
+            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
           >
             <Download size={15} aria-hidden="true" />
             <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
@@ -278,6 +319,13 @@ export function InvoicePreview({
           </button>
         </div>
       </div>
+
+      {whatsAppNotice && (
+        <div className="alert-box alert-success no-print" role="status" style={{ marginBottom: 16 }}>
+          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+          <div>{whatsAppNotice}</div>
+        </div>
+      )}
 
       {(uploadingCloud ||
         invoice.cloud_upload_status === 'uploaded' ||
