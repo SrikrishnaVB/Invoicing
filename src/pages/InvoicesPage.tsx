@@ -31,6 +31,7 @@ import {
   listInvoices,
   permanentlyDeleteAllArchivedInvoices,
   permanentlyDeleteInvoice,
+  recordDraftActivity,
   recordInvoicePayment,
   restoreArchivedInvoice,
   updateDraftInvoice,
@@ -255,11 +256,27 @@ export function InvoicesPage() {
         input,
         'draft',
         isDevBypass,
+        { skipActivity: true },
       );
       setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
       return updated;
     },
     [company, companyId, isDevBypass, userId],
+  );
+
+  const handleRecordDraftActivity = useCallback(
+    async (draftId: string, changedFields: string[]) => {
+      const activity = await recordDraftActivity(companyId, draftId, changedFields, isDevBypass);
+      if (!activity) return;
+      setInvoices((prev) =>
+        prev.map((inv) =>
+          inv.id === draftId
+            ? { ...inv, activities: [activity, ...(inv.activities ?? [])] }
+            : inv,
+        ),
+      );
+    },
+    [companyId, isDevBypass],
   );
 
   const performSave = async (
@@ -268,12 +285,16 @@ export function InvoicesPage() {
     status: 'draft' | 'sent',
     autosavedDraftId: string | null,
     uploadProvider: CloudProvider | null = null,
+    changedFields?: string[],
   ) => {
     if (!company) return;
 
     if (viewMode === 'create') {
       const saved = autosavedDraftId
-        ? await updateDraftInvoice(company, autosavedDraftId, customer, input, status, isDevBypass)
+        ? await updateDraftInvoice(company, autosavedDraftId, customer, input, status, isDevBypass, {
+            skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
+            changedFields,
+          })
         : await createInvoice(company, customer, input, status, isDevBypass);
       clearOpenEditorSession(userId, companyId);
       await loadData();
@@ -289,6 +310,10 @@ export function InvoicesPage() {
               input,
               status,
               isDevBypass,
+              {
+                skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
+                changedFields,
+              },
             )
           : await updateIssuedInvoice(company, activeInvoice, customer, input, isDevBypass);
       clearOpenEditorSession(userId, companyId);
@@ -303,6 +328,7 @@ export function InvoicesPage() {
     customer: Customer | null,
     status: 'draft' | 'sent',
     autosavedDraftId: string | null,
+    changedFields?: string[],
   ) => {
     const isIssuingNewOrDraft =
       status === 'sent' && (viewMode === 'create' || activeInvoice?.status === 'draft');
@@ -310,7 +336,7 @@ export function InvoicesPage() {
       setIssuePrompt({ input, customer, autosavedDraftId });
       return;
     }
-    await performSave(input, customer, status, autosavedDraftId, null);
+    await performSave(input, customer, status, autosavedDraftId, null, changedFields);
   };
 
   const handleUploadCloud = useCallback(
@@ -324,6 +350,7 @@ export function InvoicesPage() {
         setSuccessMessage(
           `Invoice "${invoice.invoice_number}" PDF uploaded to Zoho WorkDrive.`,
         );
+        void loadData();
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Zoho WorkDrive upload failed.';
         const failedInv: Invoice = {
@@ -334,11 +361,12 @@ export function InvoicesPage() {
         };
         setActiveInvoice(failedInv);
         setInvoices((prev) => prev.map((inv) => (inv.id === failedInv.id ? failedInv : inv)));
+        void loadData();
       } finally {
         setPendingUploadProvider(null);
       }
     },
-    [],
+    [loadData],
   );
 
   const handleRecordPayment = async (input: PaymentFormInput) => {
@@ -497,6 +525,7 @@ export function InvoicesPage() {
           customers={customers}
           suggestedInvoiceNumber={suggestedInvoiceNumber}
           onAutosaveDraft={handleAutosaveDraft}
+          onRecordDraftActivity={handleRecordDraftActivity}
           onSave={handleSave}
           onCancel={() => {
             clearOpenEditorSession(userId, companyId);
@@ -552,6 +581,7 @@ export function InvoicesPage() {
           initialInvoice={activeInvoice}
           suggestedInvoiceNumber={activeInvoice.invoice_number}
           onAutosaveDraft={handleAutosaveDraft}
+          onRecordDraftActivity={handleRecordDraftActivity}
           onSave={handleSave}
           onCancel={() => {
             clearOpenEditorSession(userId, companyId);

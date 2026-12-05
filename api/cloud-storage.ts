@@ -189,6 +189,14 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
 
         if (updateError) throw new Error(updateError.message);
 
+        await service.from('invoice_activities').insert({
+          invoice_id: invoiceId,
+          company_id: company.id,
+          action: 'cloud_uploaded',
+          description: `Uploaded PDF to Zoho WorkDrive (${folderName || parentId}).`,
+          changes: { file_id: fileId, file_url: fileUrl },
+        });
+
         return res.status(200).json({
           cloud_provider: PROVIDER,
           cloud_file_id: fileId,
@@ -211,6 +219,13 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           })
           .eq('id', invoiceId)
           .eq('company_id', company.id);
+
+        await service.from('invoice_activities').insert({
+          invoice_id: invoiceId,
+          company_id: company.id,
+          action: 'cloud_upload_failed',
+          description: `Zoho WorkDrive upload failed: ${errMsg}`,
+        });
 
         return res.status(502).json({ error: errMsg });
       }

@@ -12,22 +12,16 @@ import {
   Download,
   Edit3,
   ExternalLink,
-  MessageCircle,
   Printer,
   RefreshCw,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { INVOICE_STATUS_LABELS } from '../../data/sampleDashboard';
-import { buildInvoicePdfFilename } from '../../services/cloudStorageService';
 import type { CloudProvider, Invoice } from '../../types/domain';
 import { amountInWords, formatCurrency } from '../../utils/currency';
 import { formatInvoiceDate } from '../../utils/dateFormat';
-import {
-  downloadInvoicePdf,
-  printInvoicePdf,
-  shareInvoicePdfToWhatsApp,
-} from '../../utils/invoicePdf';
+import { downloadInvoicePdf, printInvoicePdf } from '../../utils/invoicePdf';
 import { getRemainingBalance } from '../../utils/invoiceTotals';
 
 interface InvoicePreviewProps {
@@ -64,9 +58,9 @@ export function InvoicePreview({
   const sheetRef = useRef<HTMLElement | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
-  const [sharingWhatsApp, setSharingWhatsApp] = useState(false);
-  const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
   const [uploadingCloud, setUploadingCloud] = useState(false);
+  const [showAllActivity, setShowAllActivity] = useState(false);
+  const [expandedActivityIds, setExpandedActivityIds] = useState<Record<string, boolean>>({});
   const [officialQrDataUrl, setOfficialQrDataUrl] = useState<string>('');
   const triggeredAutoUploadRef = useRef<string | null>(null);
 
@@ -128,43 +122,19 @@ export function InvoicePreview({
     if (!sheetRef.current || downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(sheetRef.current, invoice.invoice_number);
+      await downloadInvoicePdf(sheetRef.current, invoice.invoice_number, invoice.seller_name);
     } finally {
       setDownloadingPdf(false);
     }
   };
 
   const handlePrintPdf = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
+    if (!sheetRef.current || downloadingPdf || printingPdf) return;
     setPrintingPdf(true);
     try {
       await printInvoicePdf(sheetRef.current);
     } finally {
       setPrintingPdf(false);
-    }
-  };
-
-  const handleShareWhatsApp = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
-    setSharingWhatsApp(true);
-    setWhatsAppNotice(null);
-    try {
-      const fileName = buildInvoicePdfFilename(invoice.invoice_number, invoice.buyer_name);
-      const result = await shareInvoicePdfToWhatsApp(sheetRef.current, {
-        fileName,
-        invoiceNumber: invoice.invoice_number,
-        buyerName: invoice.buyer_name,
-        formattedDate: formatInvoiceDate(invoice.invoice_date),
-        formattedTotal: formatCurrency(invoice.grand_total, currency),
-        cloudUrl: invoice.cloud_file_url || undefined,
-      });
-      if (result === 'whatsapp_web') {
-        setWhatsAppNotice(
-          `Downloaded "${fileName}" and opened WhatsApp — attach the downloaded PDF in your chat.`,
-        );
-      }
-    } finally {
-      setSharingWhatsApp(false);
     }
   };
   const remaining = getRemainingBalance(invoice.grand_total, invoice.amount_paid);
@@ -292,18 +262,9 @@ export function InvoicePreview({
           )}
           <button
             type="button"
-            className="btn btn-ghost"
-            onClick={() => void handleShareWhatsApp()}
-            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
-          >
-            <MessageCircle size={15} aria-hidden="true" />
-            <span>{sharingWhatsApp ? 'Preparing PDF...' : 'Share to WhatsApp'}</span>
-          </button>
-          <button
-            type="button"
             className="btn btn-primary"
             onClick={() => void handleDownloadPdf()}
-            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
+            disabled={downloadingPdf || printingPdf}
           >
             <Download size={15} aria-hidden="true" />
             <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
@@ -319,13 +280,6 @@ export function InvoicePreview({
           </button>
         </div>
       </div>
-
-      {whatsAppNotice && (
-        <div className="alert-box alert-success no-print" role="status" style={{ marginBottom: 16 }}>
-          <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
-          <div>{whatsAppNotice}</div>
-        </div>
-      )}
 
       {(uploadingCloud ||
         invoice.cloud_upload_status === 'uploaded' ||
@@ -854,18 +808,64 @@ export function InvoicePreview({
             {!invoice.activities || invoice.activities.length === 0 ? (
               <p className="page-subtitle">No activity recorded yet.</p>
             ) : (
-              <ul className="member-list">
-                {invoice.activities.map((activity) => (
-                  <li key={activity.id} className="member-row">
-                    <div>
-                      <div>{activity.description}</div>
-                      <div className="page-subtitle">
-                        {new Date(activity.created_at).toLocaleString()}
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className="member-list">
+                  {(showAllActivity ? invoice.activities : invoice.activities.slice(0, 5)).map(
+                    (activity) => {
+                      const fields = Array.isArray(activity.changes?.fields)
+                        ? activity.changes.fields
+                        : [];
+                      const isExpanded = Boolean(expandedActivityIds[activity.id]);
+
+                      return (
+                        <li key={activity.id} className="member-row" style={{ alignItems: 'flex-start' }}>
+                          <div style={{ width: '100%' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                              <span>{activity.description}</span>
+                              {fields.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  style={{ padding: '2px 8px', minHeight: 24, fontSize: 12 }}
+                                  onClick={() =>
+                                    setExpandedActivityIds((prev) => ({
+                                      ...prev,
+                                      [activity.id]: !prev[activity.id],
+                                    }))
+                                  }
+                                >
+                                  {isExpanded ? 'Hide details' : 'Details'}
+                                </button>
+                              )}
+                            </div>
+                            <div className="page-subtitle">
+                              {new Date(activity.created_at).toLocaleString()}
+                            </div>
+                            {isExpanded && fields.length > 0 && (
+                              <div className="page-subtitle" style={{ marginTop: 4 }}>
+                                Changed: {fields.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    },
+                  )}
+                </ul>
+                {invoice.activities.length > 5 && (
+                  <div style={{ marginTop: 12 }}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setShowAllActivity((prev) => !prev)}
+                    >
+                      {showAllActivity
+                        ? 'Show latest 5'
+                        : `View all activity (${invoice.activities.length})`}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
         </section>

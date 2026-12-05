@@ -214,72 +214,41 @@ export async function buildInvoicePdfBlob(sourceElement: HTMLElement): Promise<B
   return pdf.output('blob');
 }
 
+function extractInvoiceSequenceNumber(invoiceNumber: string): string {
+  const trimmed = (invoiceNumber || '').trim();
+  const matches = trimmed.match(/\d+/g);
+  if (!matches || matches.length === 0) {
+    return trimmed.replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ').trim() || '0';
+  }
+  const lastDigits = matches[matches.length - 1];
+  const parsed = Number.parseInt(lastDigits, 10);
+  return Number.isFinite(parsed) ? String(parsed) : lastDigits;
+}
+
+export function buildDownloadedInvoiceFilename(
+  invoiceNumber: string,
+  companyName: string,
+): string {
+  const seq = extractInvoiceSequenceNumber(invoiceNumber);
+  const safeCompany = (companyName || 'Company')
+    .replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const baseName = `INV NO ${seq}${safeCompany ? ` ${safeCompany}` : ''}`
+    .replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return `${baseName}.pdf`;
+}
+
 export async function downloadInvoicePdf(
   sourceElement: HTMLElement,
   invoiceNumber: string,
+  companyName: string,
 ): Promise<void> {
-  const safeName = (invoiceNumber || 'invoice').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const filename = buildDownloadedInvoiceFilename(invoiceNumber, companyName);
   const pdf = await buildInvoicePdf(sourceElement);
-  pdf.save(`${safeName}.pdf`);
-}
-
-export async function shareInvoicePdfToWhatsApp(
-  sourceElement: HTMLElement,
-  options: {
-    fileName: string;
-    invoiceNumber: string;
-    buyerName: string;
-    formattedDate: string;
-    formattedTotal: string;
-    cloudUrl?: string;
-  },
-): Promise<'native' | 'whatsapp_web' | 'cancelled'> {
-  const blob = await buildInvoicePdfBlob(sourceElement);
-  const file = new File([blob], options.fileName, { type: 'application/pdf' });
-
-  const lines = [
-    `Invoice ${options.invoiceNumber}`,
-    options.buyerName ? `Customer: ${options.buyerName}` : '',
-    `Date: ${options.formattedDate}`,
-    `Amount: ${options.formattedTotal}`,
-    options.cloudUrl ? `PDF Link: ${options.cloudUrl}` : '',
-  ].filter(Boolean);
-  const text = lines.join('\n');
-
-  if (
-    typeof navigator !== 'undefined' &&
-    typeof navigator.share === 'function' &&
-    typeof navigator.canShare === 'function' &&
-    navigator.canShare({ files: [file] })
-  ) {
-    try {
-      await navigator.share({
-        files: [file],
-        title: `Invoice ${options.invoiceNumber}`,
-        text,
-      });
-      return 'native';
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        return 'cancelled';
-      }
-      // Fall through to WhatsApp Web fallback if native share fails
-    }
-  }
-
-  // Desktop / fallback: download the PDF and open WhatsApp with the invoice summary
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = options.fileName;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-
-  const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
-  window.open(waUrl, '_blank', 'noopener,noreferrer');
-  return 'whatsapp_web';
+  pdf.save(filename);
 }
 
 /**

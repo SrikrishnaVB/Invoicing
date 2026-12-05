@@ -86,6 +86,7 @@ function makeActivity(
   companyId: string,
   action: string,
   description: string,
+  changes?: Record<string, unknown>,
 ): InvoiceActivity {
   return {
     id: crypto.randomUUID(),
@@ -93,6 +94,7 @@ function makeActivity(
     company_id: companyId,
     action,
     description,
+    changes: changes ?? {},
     created_at: new Date().toISOString(),
   };
 }
@@ -157,6 +159,7 @@ async function appendSupabaseActivity(
   companyId: string,
   action: string,
   description: string,
+  changes?: Record<string, unknown>,
 ): Promise<InvoiceActivity | null> {
   const supabase = getSupabaseClient();
   if (!supabase) return null;
@@ -168,12 +171,37 @@ async function appendSupabaseActivity(
       company_id: companyId,
       action,
       description,
+      changes: changes ?? {},
     })
     .select('*')
     .single();
 
   if (error) throw new Error(error.message);
   return data as InvoiceActivity;
+}
+
+export async function recordDraftActivity(
+  companyId: string,
+  invoiceId: string,
+  changedFields: string[],
+  isDevBypass: boolean,
+): Promise<InvoiceActivity | null> {
+  if (changedFields.length === 0) return null;
+  const changes = { fields: changedFields };
+
+  if (isDevBypass) {
+    const existing = readDevInvoices();
+    const activity = makeActivity(invoiceId, companyId, 'updated_draft', 'Draft updated', changes);
+    const next = existing.map((inv) =>
+      inv.id === invoiceId
+        ? { ...inv, activities: [activity, ...(inv.activities ?? [])] }
+        : inv,
+    );
+    writeDevInvoices(next);
+    return activity;
+  }
+
+  return appendSupabaseActivity(invoiceId, companyId, 'updated_draft', 'Draft updated', changes);
 }
 
 export async function listInvoices(
@@ -368,12 +396,18 @@ export async function updateDraftInvoice(
   input: InvoiceFormInput,
   status: 'draft' | 'sent',
   isDevBypass: boolean,
+  options?: { skipActivity?: boolean; changedFields?: string[] },
 ): Promise<Invoice> {
   const { totals, row } = buildInvoiceRecordPayload(company, customer, input, status);
+  const shouldLogActivity = status === 'sent' || !options?.skipActivity;
   const activityText =
     status === 'sent'
       ? `Issued invoice ${row.invoice_number} for ${formatCurrency(row.grand_total, row.currency_code)}.`
-      : `Updated draft invoice ${row.invoice_number}.`;
+      : 'Draft updated';
+  const activityChanges =
+    status === 'draft' && options?.changedFields?.length
+      ? { fields: options.changedFields }
+      : undefined;
 
   if (isDevBypass) {
     const existing = readDevInvoices();
@@ -385,18 +419,21 @@ export async function updateDraftInvoice(
       if (inv.status !== 'draft') {
         throw new Error('Only draft invoices can be edited.');
       }
-      const nextActivity = makeActivity(
-        inv.id,
-        company.id,
-        status === 'sent' ? 'issued' : 'updated_draft',
-        activityText,
-      );
+      const nextActivity = shouldLogActivity
+        ? makeActivity(
+            inv.id,
+            company.id,
+            status === 'sent' ? 'issued' : 'updated_draft',
+            activityText,
+            activityChanges,
+          )
+        : null;
       updatedInvoice = {
         ...inv,
         ...row,
         updated_at: now,
         items: totals.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
-        activities: [nextActivity, ...(inv.activities ?? [])],
+        activities: nextActivity ? [nextActivity, ...(inv.activities ?? [])] : inv.activities ?? [],
       };
       return updatedInvoice;
     });
@@ -452,12 +489,15 @@ export async function updateDraftInvoice(
 
   if (updateError) throw formatInvoiceWriteError(updateError, row.invoice_number);
 
-  const activity = await appendSupabaseActivity(
-    invoiceId,
-    company.id,
-    status === 'sent' ? 'issued' : 'updated_draft',
-    activityText,
-  );
+  const activity = shouldLogActivity
+    ? await appendSupabaseActivity(
+        invoiceId,
+        company.id,
+        status === 'sent' ? 'issued' : 'updated_draft',
+        activityText,
+        activityChanges,
+      )
+    : null;
 
   return {
     ...(updated as Invoice),

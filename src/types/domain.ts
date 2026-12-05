@@ -129,6 +129,7 @@ export interface InvoiceActivity {
   company_id: string;
   action: string;
   description: string;
+  changes?: { fields?: string[] } & Record<string, unknown>;
   created_at: string;
 }
 

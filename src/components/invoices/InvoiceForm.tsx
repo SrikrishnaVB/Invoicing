@@ -39,11 +39,13 @@ interface InvoiceFormProps {
     input: InvoiceFormInput,
     customer: Customer | null,
   ) => Promise<Invoice>;
+  onRecordDraftActivity?: (draftId: string, changedFields: string[]) => Promise<void>;
   onSave: (
     input: InvoiceFormInput,
     customer: Customer | null,
     status: 'draft' | 'sent',
     autosavedDraftId: string | null,
+    changedFields?: string[],
   ) => Promise<void>;
   onCancel: () => void;
 }
@@ -166,6 +168,7 @@ export function InvoiceForm({
   initialInvoice,
   suggestedInvoiceNumber,
   onAutosaveDraft,
+  onRecordDraftActivity,
   onSave,
   onCancel,
 }: InvoiceFormProps) {
@@ -281,9 +284,146 @@ export function InvoiceForm({
   const explicitSubmitRef = useRef<boolean>(false);
   const submittingRef = useRef<boolean>(false);
   const debounceTimerRef = useRef<number | null>(null);
+  const activityPauseTimerRef = useRef<number | null>(null);
   const inFlightSyncRef = useRef<Promise<void> | null>(null);
   const syncStatusRef = useRef<SyncStatus>(syncStatus);
   syncStatusRef.current = syncStatus;
+
+  type SnapshotShape = {
+    customerId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
+    paymentTerms: string;
+    dueDate: string;
+    ewayBillNumber: string;
+    vehicleNumber: string;
+    placeOfSupply: string;
+    gstMode: GstMode;
+    shipToName: string;
+    shipToAddress: string;
+    notes: string;
+    itemsSig: string;
+  };
+
+  const buildSnapshot = useCallback(
+    (s: {
+      customerId: string;
+      invoiceNumber: string;
+      invoiceDate: string;
+      paymentTerms: string;
+      dueDate: string;
+      ewayBillNumber: string;
+      vehicleNumber: string;
+      placeOfSupply: string;
+      gstMode: GstMode;
+      shipToName: string;
+      shipToAddress: string;
+      notes: string;
+      itemRows: LineItemRowState[];
+    }): SnapshotShape => ({
+      customerId: s.customerId,
+      invoiceNumber: s.invoiceNumber.trim(),
+      invoiceDate: s.invoiceDate,
+      paymentTerms: s.paymentTerms.trim(),
+      dueDate: s.dueDate,
+      ewayBillNumber: s.ewayBillNumber.trim(),
+      vehicleNumber: s.vehicleNumber.trim().toUpperCase(),
+      placeOfSupply: s.placeOfSupply.trim(),
+      gstMode: s.gstMode,
+      shipToName: s.shipToName.trim(),
+      shipToAddress: s.shipToAddress.trim(),
+      notes: s.notes.trim(),
+      itemsSig: JSON.stringify(
+        s.itemRows
+          .filter((r) => r.description.trim().length > 0)
+          .map((r) => ({
+            d: r.description.trim(),
+            h: r.hsnSac.trim(),
+            q: r.quantity,
+            u: r.unit.trim(),
+            p: r.unitPrice,
+            dv: r.discountValue,
+            dt: r.discountType,
+            g: r.gstRate,
+          })),
+      ),
+    }),
+    [],
+  );
+
+  const activityBaselineRef = useRef<SnapshotShape | null>(null);
+  if (activityBaselineRef.current === null) {
+    activityBaselineRef.current = buildSnapshot({
+      customerId: initialInvoice?.customer_id ?? '',
+      invoiceNumber: initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
+      invoiceDate: initialInvoice?.invoice_date ?? todayIso(),
+      paymentTerms: initialInvoice?.payment_terms ?? 'Net 15',
+      dueDate: initialInvoice?.due_date ?? todayIso(),
+      ewayBillNumber: initialInvoice?.eway_bill_number ?? '',
+      vehicleNumber: initialInvoice?.vehicle_number ?? '',
+      placeOfSupply: initialInvoice?.place_of_supply ?? '',
+      gstMode: initialInvoice?.gst_mode ?? 'cgst_sgst',
+      shipToName: initialInvoice?.ship_to_name ?? '',
+      shipToAddress: initialInvoice?.ship_to_address ?? '',
+      notes: initialInvoice?.notes ?? '',
+      itemRows:
+        initialInvoice && initialInvoice.items.length > 0
+          ? initialInvoice.items.map((item) =>
+              formItemToRow({
+                description: item.description,
+                hsnSac: item.hsn_sac ?? '',
+                quantity: item.quantity,
+                unit: item.unit ?? '',
+                unitPrice: item.unit_price,
+                discountAmount: item.discount_amount,
+                gstRate: item.gst_rate,
+              }),
+            )
+          : [],
+    });
+  }
+
+  const getChangedFieldsSinceBaseline = useCallback(
+    (rows: LineItemRowState[]): string[] => {
+      const base = activityBaselineRef.current;
+      if (!base) return [];
+      const curr = buildSnapshot({ ...latestRef.current, itemRows: rows });
+      const changed: string[] = [];
+      if (base.customerId !== curr.customerId) changed.push('Customer');
+      if (base.invoiceNumber !== curr.invoiceNumber) changed.push('Invoice Number');
+      if (base.invoiceDate !== curr.invoiceDate) changed.push('Invoice Date');
+      if (base.paymentTerms !== curr.paymentTerms) changed.push('Payment Terms');
+      if (base.dueDate !== curr.dueDate) changed.push('Due Date');
+      if (base.ewayBillNumber !== curr.ewayBillNumber) changed.push('E-Way Bill No.');
+      if (base.vehicleNumber !== curr.vehicleNumber) changed.push('Vehicle No.');
+      if (base.placeOfSupply !== curr.placeOfSupply) changed.push('Place of Supply');
+      if (base.gstMode !== curr.gstMode) changed.push('GST Mode');
+      if (base.shipToName !== curr.shipToName || base.shipToAddress !== curr.shipToAddress) {
+        changed.push('Ship To');
+      }
+      if (base.notes !== curr.notes) changed.push('Note');
+      if (base.itemsSig !== curr.itemsSig) changed.push('Line Items');
+      return changed;
+    },
+    [buildSnapshot],
+  );
+
+  const flushDraftActivity = useCallback(async () => {
+    if (isIssuedEdit || !onRecordDraftActivity || !savedDraftIdRef.current) return;
+    if (activityPauseTimerRef.current !== null) {
+      window.clearTimeout(activityPauseTimerRef.current);
+      activityPauseTimerRef.current = null;
+    }
+    const changed = getChangedFieldsSinceBaseline(itemRows);
+    if (changed.length === 0) return;
+    const snap = buildSnapshot({ ...latestRef.current, itemRows });
+    try {
+      await onRecordDraftActivity(savedDraftIdRef.current, changed);
+      activityBaselineRef.current = snap;
+    } catch {
+      // Non-blocking: will retry on next pause or explicit save
+    }
+  }, [buildSnapshot, getChangedFieldsSinceBaseline, isIssuedEdit, itemRows, onRecordDraftActivity]);
 
   const selectedCustomer = useMemo(
     () => customers.find((c) => c.id === customerId) ?? null,
@@ -413,6 +553,16 @@ export function InvoiceForm({
         setSyncError(null);
         setLastSavedAt(saved.updated_at);
         setRestoredNotice(false);
+
+        if (onRecordDraftActivity) {
+          if (activityPauseTimerRef.current !== null) {
+            window.clearTimeout(activityPauseTimerRef.current);
+          }
+          activityPauseTimerRef.current = window.setTimeout(() => {
+            activityPauseTimerRef.current = null;
+            void flushDraftActivity();
+          }, 10_000);
+        }
       } catch (err) {
         persistLocalBackupNow(false);
         setSyncStatus('error');
@@ -428,6 +578,8 @@ export function InvoiceForm({
   }, [
     isIssuedEdit,
     onAutosaveDraft,
+    onRecordDraftActivity,
+    flushDraftActivity,
     defaultCurrency,
     persistLocalBackupNow,
     userId,
@@ -530,11 +682,17 @@ export function InvoiceForm({
         window.clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
       }
+      if (activityPauseTimerRef.current !== null) {
+        window.clearTimeout(activityPauseTimerRef.current);
+        activityPauseTimerRef.current = null;
+      }
       if (hasUserEditedRef.current && !explicitSubmitRef.current) {
         persistLocalBackupNow(false);
         if (!isIssuedEdit) {
-          void flushAutosave();
+          void flushAutosave().then(() => flushDraftActivity());
         }
+      } else if (!explicitSubmitRef.current && !isIssuedEdit) {
+        void flushDraftActivity();
       }
     };
   }, [flushAutosave, isIssuedEdit, persistLocalBackupNow]);
@@ -635,10 +793,15 @@ export function InvoiceForm({
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
+    if (activityPauseTimerRef.current !== null) {
+      window.clearTimeout(activityPauseTimerRef.current);
+      activityPauseTimerRef.current = null;
+    }
     if (inFlightSyncRef.current) {
       await inFlightSyncRef.current;
     }
 
+    const changedFields = getChangedFieldsSinceBaseline(itemRows);
     explicitSubmitRef.current = true;
     submittingRef.current = true;
     setSubmitting(true);
@@ -663,7 +826,9 @@ export function InvoiceForm({
         selectedCustomer,
         targetStatus,
         savedDraftIdRef.current,
+        changedFields,
       );
+      activityBaselineRef.current = buildSnapshot({ ...latestRef.current, itemRows });
       hasUserEditedRef.current = false;
       clearDraftBackup(userId, company.id, draftKey);
       if (savedDraftIdRef.current && savedDraftIdRef.current !== draftKey) {
@@ -686,6 +851,9 @@ export function InvoiceForm({
       }
       persistLocalBackupNow(false);
       await flushAutosave();
+    }
+    if (!isIssuedEdit) {
+      await flushDraftActivity();
     }
     onCancel();
   };
