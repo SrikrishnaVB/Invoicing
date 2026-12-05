@@ -45,6 +45,7 @@ export function calculateInvoiceTotals(
       description: item.description.trim(),
       hsn_sac: (item.hsnSac ?? '').trim().toUpperCase(),
       quantity: qty,
+      unit: (item.unit ?? '').trim(),
       unit_price: unitPrice,
       discount_amount: discount,
       gst_rate: rate,

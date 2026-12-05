@@ -1205,7 +1205,7 @@ button {
 
 .line-items-grid-header {
   display: grid;
-  grid-template-columns: minmax(210px, 2.3fr) 132px 82px 118px 160px 114px 124px 38px;
+  grid-template-columns: minmax(190px, 2.1fr) 128px 78px 86px 110px 150px 110px 118px 38px;
   gap: 10px;
   align-items: center;
   padding: 10px 20px;
@@ -1223,7 +1223,7 @@ button {
 
 .line-item-row {
   display: grid;
-  grid-template-columns: minmax(210px, 2.3fr) 132px 82px 118px 160px 114px 124px 38px;
+  grid-template-columns: minmax(190px, 2.1fr) 128px 78px 86px 110px 150px 110px 118px 38px;
   gap: 10px;
   align-items: center;
   padding: 10px 20px;
@@ -1314,7 +1314,7 @@ button {
 @media (max-width: 1120px) {
   .line-items-grid-header,
   .line-item-row {
-    grid-template-columns: minmax(170px, 2fr) 120px 74px 104px 146px 104px 110px 36px;
+    grid-template-columns: minmax(150px, 1.8fr) 120px 68px 78px 98px 138px 100px 104px 36px;
     gap: 8px;
     padding-left: 14px;
     padding-right: 14px;

@@ -11,6 +11,7 @@ import type {
   PaymentFormInput,
 } from '../types/domain';
 import { formatCurrency } from '../utils/currency';
+import { formatInvoiceDate } from '../utils/dateFormat';
 import {
   calculateInvoiceTotals,
   getEffectiveInvoiceStatus,
@@ -329,6 +330,7 @@ export async function createInvoice(
       description: item.description,
       hsn_sac: item.hsn_sac ?? '',
       quantity: item.quantity,
+      unit: item.unit ?? '',
       unit_price: item.unit_price,
       discount_amount: item.discount_amount,
       gst_rate: item.gst_rate,
@@ -423,6 +425,7 @@ export async function updateDraftInvoice(
       description: item.description,
       hsn_sac: item.hsn_sac ?? '',
       quantity: item.quantity,
+      unit: item.unit ?? '',
       unit_price: item.unit_price,
       discount_amount: item.discount_amount,
       gst_rate: item.gst_rate,
@@ -800,10 +803,14 @@ function buildIssuedEditSummary(
     changes.push(`Customer (${prev.buyer_name || 'None'} → ${nextBuyerName || 'None'})`);
   }
   if (prev.invoice_date !== nextInvoiceDate) {
-    changes.push(`Invoice date (${prev.invoice_date} → ${nextInvoiceDate})`);
+    changes.push(
+      `Invoice date (${formatInvoiceDate(prev.invoice_date)} → ${formatInvoiceDate(nextInvoiceDate)})`,
+    );
   }
   if (prev.due_date !== nextDueDate) {
-    changes.push(`Due date (${prev.due_date} → ${nextDueDate})`);
+    changes.push(
+      `Due date (${formatInvoiceDate(prev.due_date)} → ${formatInvoiceDate(nextDueDate)})`,
+    );
   }
   if (prev.gst_mode !== nextGstMode) {
     changes.push(`GST mode (${prev.gst_mode} → ${nextGstMode})`);
@@ -921,6 +928,7 @@ export async function updateIssuedInvoice(
       description: item.description,
       hsn_sac: item.hsn_sac ?? '',
       quantity: item.quantity,
+      unit: item.unit ?? '',
       unit_price: item.unit_price,
       discount_amount: item.discount_amount,
       gst_rate: item.gst_rate,

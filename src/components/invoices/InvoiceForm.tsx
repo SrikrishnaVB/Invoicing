@@ -57,6 +57,7 @@ interface LineItemRowState {
   description: string;
   hsnSac: string;
   quantity: string;
+  unit: string;
   unitPrice: string;
   discountValue: string;
   discountType: 'amount' | 'percent';
@@ -74,6 +75,7 @@ function createEmptyLineItemRow(): LineItemRowState {
     description: '',
     hsnSac: '',
     quantity: '1',
+    unit: '',
     unitPrice: '',
     discountValue: '',
     discountType: 'amount',
@@ -96,6 +98,7 @@ function formItemToRow(item: InvoiceFormInput['items'][number]): LineItemRowStat
     description: item.description,
     hsnSac: item.hsnSac ?? '',
     quantity: Number.isFinite(qty) && qty >= 0 ? String(qty) : '1',
+    unit: item.unit ?? '',
     unitPrice: price > 0 || (hasSavedContent && price === 0) ? String(price) : '',
     discountValue: discountRaw > 0 ? String(discountRaw) : '',
     discountType,
@@ -121,6 +124,7 @@ function rowToFormItem(
     description: row.description,
     hsnSac: row.hsnSac,
     quantity,
+    unit: row.unit,
     unitPrice,
     discountAmount,
     discountType: row.discountType,
@@ -133,6 +137,7 @@ function hasLineItemData(row: LineItemRowState): boolean {
   return Boolean(
     row.description.trim() ||
       row.hsnSac.trim() ||
+      row.unit.trim() ||
       row.unitPrice.trim() ||
       row.discountValue.trim() ||
       row.gstRate.trim() ||
@@ -211,7 +216,11 @@ export function InvoiceForm({
   const [shipToAddress, setShipToAddress] = useState(
     restoredBackup?.shipToAddress ?? initialInvoice?.ship_to_address ?? '',
   );
-  const [notes, setNotes] = useState(restoredBackup?.notes ?? initialInvoice?.notes ?? '');
+  const [notes, setNotes] = useState(
+    restoredBackup?.notes ??
+      initialInvoice?.notes ??
+      'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.',
+  );
 
   const [itemRows, setItemRows] = useState<LineItemRowState[]>(() => {
     if (restoredBackup && restoredBackup.items.length > 0) {
@@ -223,6 +232,7 @@ export function InvoiceForm({
             description: item.description,
             hsnSac: item.hsn_sac ?? '',
             quantity: item.quantity,
+            unit: item.unit ?? '',
             unitPrice: item.unit_price,
             discountAmount: item.discount_amount,
             gstRate: item.gst_rate,
@@ -987,12 +997,26 @@ export function InvoiceForm({
             <span>Description *</span>
             <span>HSN/SAC</span>
             <span className="text-right">Qty</span>
+            <span>Unit</span>
             <span className="text-right">Rate (₹)</span>
             <span>Discount</span>
             <span>GST Rate</span>
             <span className="text-right">Line Total (₹)</span>
             <span />
           </div>
+
+          <datalist id="billmint-unit-options">
+            <option value="Nos" />
+            <option value="Pcs" />
+            <option value="Hrs" />
+            <option value="Days" />
+            <option value="Kg" />
+            <option value="Ltr" />
+            <option value="Box" />
+            <option value="Set" />
+            <option value="Sq.ft" />
+            <option value="Mtr" />
+          </datalist>
 
           <div className="line-items-list">
             {itemRows.map((row, idx) => {
@@ -1075,6 +1099,23 @@ export function InvoiceForm({
                       onChange={(e) =>
                         updateItemRow(idx, { quantity: sanitizeNonNegativeInput(e.target.value) })
                       }
+                      disabled={submitting}
+                    />
+                  </div>
+
+                  <div className="line-item-cell line-item-unit">
+                    <label className="line-item-field-label" htmlFor={`item-unit-${row.id}`}>
+                      Unit
+                    </label>
+                    <input
+                      id={`item-unit-${row.id}`}
+                      type="text"
+                      list="billmint-unit-options"
+                      maxLength={16}
+                      className="table-input"
+                      placeholder="Nos"
+                      value={row.unit}
+                      onChange={(e) => updateItemRow(idx, { unit: e.target.value })}
                       disabled={submitting}
                     />
                   </div>

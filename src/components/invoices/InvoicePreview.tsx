@@ -20,6 +20,7 @@ import {
 import { INVOICE_STATUS_LABELS } from '../../data/sampleDashboard';
 import type { CloudProvider, Invoice } from '../../types/domain';
 import { amountInWords, formatCurrency } from '../../utils/currency';
+import { formatInvoiceDate } from '../../utils/dateFormat';
 import { downloadInvoicePdf, printInvoicePdf } from '../../utils/invoicePdf';
 import { getRemainingBalance } from '../../utils/invoiceTotals';
 
@@ -419,7 +420,7 @@ export function InvoicePreview({
                       </div>
                       <div className="a4-kv-row">
                         <span className="a4-kv-label">Invoice Date</span>
-                        <span className="a4-kv-val">{invoice.invoice_date}</span>
+                        <span className="a4-kv-val">{formatInvoiceDate(invoice.invoice_date)}</span>
                       </div>
                       <div className="a4-kv-row">
                         <span className="a4-kv-label">Payment Terms</span>
@@ -427,7 +428,7 @@ export function InvoicePreview({
                       </div>
                       <div className="a4-kv-row">
                         <span className="a4-kv-label">Due Date</span>
-                        <span className="a4-kv-val">{invoice.due_date}</span>
+                        <span className="a4-kv-val">{formatInvoiceDate(invoice.due_date)}</span>
                       </div>
                     </div>
 
@@ -554,7 +555,10 @@ export function InvoicePreview({
                                 )}
                               </td>
                               <td className="mono">{item.hsn_sac || '—'}</td>
-                              <td className="text-right mono">{item.quantity}</td>
+                              <td className="text-right mono">
+                                {item.quantity}
+                                {item.unit ? ` ${item.unit}` : ''}
+                              </td>
                               <td className="text-right mono">
                                 {formatCurrency(item.unit_price, currency)}
                               </td>
@@ -607,11 +611,11 @@ export function InvoicePreview({
                         </div>
 
                         <div className="a4-bottom-block">
-                          <div className="a4-box-heading">Terms &amp; Conditions</div>
-                          <p className="a4-text-line">
+                          <div className="a4-box-heading">Note:</div>
+                          <p className="a4-text-line" style={{ whiteSpace: 'pre-line' }}>
                             {invoice.notes?.trim()
                               ? invoice.notes
-                              : `Payment due as per ${invoice.payment_terms || 'agreed terms'}. Subject to ${invoice.place_of_supply || 'local'} jurisdiction.`}
+                              : 'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.'}
                           </p>
                         </div>
 

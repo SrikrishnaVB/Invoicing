@@ -45,6 +45,7 @@ import type {
   PaymentFormInput,
 } from '../types/domain';
 import { formatCurrency } from '../utils/currency';
+import { formatInvoiceDate } from '../utils/dateFormat';
 import { buildInvoicePdfBlob } from '../utils/invoicePdf';
 import {
   clearOpenEditorSession,
@@ -841,9 +842,9 @@ export function InvoicesPage() {
                       <td className="mono">{invoice.invoice_number}</td>
                       <td>
                         <div>{invoice.buyer_name || 'Unassigned'}</div>
-                        <div className="page-subtitle">{invoice.invoice_date}</div>
+                        <div className="page-subtitle">{formatInvoiceDate(invoice.invoice_date)}</div>
                       </td>
-                      <td>{invoice.due_date}</td>
+                      <td>{formatInvoiceDate(invoice.due_date)}</td>
                       <td>
                         <span className={`status-badge status-${invoice.status}`}>
                           {INVOICE_STATUS_LABELS[invoice.status]}

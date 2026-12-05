@@ -1,4 +1,4 @@
-﻿-- Combined Supabase setup script (0001 through 0014)
+﻿-- Combined Supabase setup script (0001 through 0015)
 -- Paste and run once in Supabase Dashboard -> SQL Editor
 
 -- ============================================================
@@ -681,6 +681,18 @@ alter table public.invoices
   add column if not exists cloud_uploaded_at timestamptz;
 
 grant select, update, delete on table public.zoho_workdrive_connections to authenticated;
+
+notify pgrst, 'reload schema';
+
+
+-- ============================================================
+-- 0015_invoice_item_units.sql
+-- ============================================================
+-- Phase 12: Add optional Unit column to invoice_items (e.g., Nos, Pcs, Hrs, Kg)
+-- Apply this migration after 0014_zoho_workdrive_integration.sql.
+
+alter table public.invoice_items
+  add column if not exists unit text not null default '';
 
 notify pgrst, 'reload schema';
 

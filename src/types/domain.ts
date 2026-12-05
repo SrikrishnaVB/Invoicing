@@ -94,6 +94,7 @@ export interface InvoiceLineItem {
   description: string;
   hsn_sac?: string;
   quantity: number;
+  unit?: string;
   unit_price: number;
   discount_amount: number;
   gst_rate: number;
@@ -209,6 +210,7 @@ export interface InvoiceFormInput {
     description: string;
     hsnSac?: string;
     quantity: number;
+    unit?: string;
     unitPrice: number;
     discountAmount: number;
     discountType?: 'amount' | 'percent';

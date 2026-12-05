@@ -14,6 +14,7 @@ import { INVOICE_STATUS_LABELS } from '../data/sampleDashboard';
 import { listInvoices } from '../services/invoicesService';
 import type { Invoice, InvoiceStatus } from '../types/domain';
 import { formatCurrency } from '../utils/currency';
+import { formatInvoiceDate } from '../utils/dateFormat';
 import { getRemainingBalance } from '../utils/invoiceTotals';
 
 export function DashboardPage() {
@@ -252,8 +253,8 @@ export function DashboardPage() {
                     <tr key={invoice.id}>
                       <td className="mono">{invoice.invoice_number}</td>
                       <td>{invoice.buyer_name || 'Unassigned'}</td>
-                      <td>{invoice.invoice_date}</td>
-                      <td>{invoice.due_date}</td>
+                      <td>{formatInvoiceDate(invoice.invoice_date)}</td>
+                      <td>{formatInvoiceDate(invoice.due_date)}</td>
                       <td>
                         <span className={`status-badge status-${invoice.status}`}>
                           {INVOICE_STATUS_LABELS[invoice.status]}
