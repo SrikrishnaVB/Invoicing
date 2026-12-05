@@ -28,6 +28,7 @@ import {
   archiveInvoice,
   cancelInvoice,
   createInvoice,
+  fetchNextInvoiceNumber,
   listInvoices,
   permanentlyDeleteAllArchivedInvoices,
   permanentlyDeleteInvoice,
@@ -65,6 +66,7 @@ export function InvoicesPage() {
 
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [remoteNextInvoiceNumber, setRemoteNextInvoiceNumber] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -128,6 +130,10 @@ export function InvoicesPage() {
       ]);
       setInvoices(invRows);
       setCustomers(custRows);
+      if (company) {
+        const nextNum = await fetchNextInvoiceNumber(company, invRows, isDevBypass);
+        setRemoteNextInvoiceNumber(nextNum);
+      }
 
       if (urlInvoiceId && (viewMode === 'preview' || viewMode === 'edit')) {
         const matched = invRows.find((inv) => inv.id === urlInvoiceId);
@@ -220,12 +226,22 @@ export function InvoicesPage() {
 
   const suggestedInvoiceNumber = useMemo(
     () =>
+      remoteNextInvoiceNumber ||
       getNextInvoiceNumber(
         invoices,
         company?.invoice_prefix ?? 'INV-',
         company?.invoice_padding ?? 3,
+        company?.last_issued_invoice_seq ?? 0,
+        company?.last_issued_invoice_number ?? '',
       ),
-    [invoices, company?.invoice_prefix, company?.invoice_padding],
+    [
+      remoteNextInvoiceNumber,
+      invoices,
+      company?.invoice_prefix,
+      company?.invoice_padding,
+      company?.last_issued_invoice_seq,
+      company?.last_issued_invoice_number,
+    ],
   );
 
   const handleAutosaveDraft = useCallback(

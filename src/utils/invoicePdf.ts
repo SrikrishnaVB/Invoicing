@@ -251,6 +251,72 @@ export async function downloadInvoicePdf(
   pdf.save(filename);
 }
 
+export interface WhatsAppShareResult {
+  mode: 'native-share' | 'download-and-wa';
+  filename: string;
+}
+
+/**
+ * Shares the generated A4 invoice PDF to WhatsApp.
+ * On mobile / supported browsers with Web Share API file sharing, opens the
+ * native share sheet with the PDF attached directly. On desktop browsers
+ * without file share support, downloads the PDF and opens WhatsApp with a
+ * pre-filled message so the user can drop the file in the chat.
+ */
+export async function shareInvoicePdfToWhatsApp(
+  sourceElement: HTMLElement,
+  options: {
+    invoiceNumber: string;
+    buyerName: string;
+    formattedAmount: string;
+    invoiceDate?: string;
+    cloudUrl?: string | null;
+  },
+): Promise<WhatsAppShareResult> {
+  const filename = buildDownloadedInvoiceFilename(
+    options.invoiceNumber,
+    options.buyerName,
+  );
+  const pdf = await buildInvoicePdf(sourceElement);
+  const blob = pdf.output('blob');
+  const file = new File([blob], filename, { type: 'application/pdf' });
+
+  const messageLines = [
+    `Tax Invoice ${options.invoiceNumber}`,
+    `Customer: ${options.buyerName}`,
+    options.invoiceDate ? `Date: ${options.invoiceDate}` : null,
+    `Amount: ${options.formattedAmount}`,
+    options.cloudUrl ? `PDF Link: ${options.cloudUrl}` : null,
+  ].filter(Boolean);
+  const messageText = messageLines.join('\n');
+
+  const nav = typeof navigator !== 'undefined' ? navigator : undefined;
+  const canShareFiles =
+    typeof nav?.share === 'function' &&
+    typeof nav?.canShare === 'function' &&
+    (() => {
+      try {
+        return nav.canShare({ files: [file] });
+      } catch {
+        return false;
+      }
+    })();
+
+  if (canShareFiles && nav) {
+    await nav.share({
+      title: `Invoice ${options.invoiceNumber}`,
+      text: messageText,
+      files: [file],
+    });
+    return { mode: 'native-share', filename };
+  }
+
+  pdf.save(filename);
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
+  window.open(waUrl, '_blank', 'noopener,noreferrer');
+  return { mode: 'download-and-wa', filename };
+}
+
 /**
  * Prints the exact same rendered A4 PDF via a hidden iframe so Print and
  * Download PDF produce identical output without browser headers, dates,

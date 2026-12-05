@@ -14,11 +14,95 @@ import { formatCurrency } from '../utils/currency';
 import { formatInvoiceDate } from '../utils/dateFormat';
 import {
   calculateInvoiceTotals,
+  formatSequentialInvoiceNumber,
   getEffectiveInvoiceStatus,
+  getNextInvoiceNumber,
   getRemainingBalance,
+  parseInvoiceNumberParts,
 } from '../utils/invoiceTotals';
 
 const DEV_STORAGE_KEY = 'ledgerly_dev_invoices_v1';
+const DEV_SEQ_KEY_PREFIX = 'ledgerly_dev_invoice_seq_';
+
+interface DevSeqState {
+  lastIssuedSeq: number;
+  lastIssuedNumber: string;
+}
+
+function readDevSeqState(companyId: string): DevSeqState {
+  try {
+    const raw = localStorage.getItem(`${DEV_SEQ_KEY_PREFIX}${companyId}`);
+    if (!raw) return { lastIssuedSeq: 0, lastIssuedNumber: '' };
+    const parsed = JSON.parse(raw) as Partial<DevSeqState>;
+    return {
+      lastIssuedSeq: Number(parsed.lastIssuedSeq) || 0,
+      lastIssuedNumber: typeof parsed.lastIssuedNumber === 'string' ? parsed.lastIssuedNumber : '',
+    };
+  } catch {
+    return { lastIssuedSeq: 0, lastIssuedNumber: '' };
+  }
+}
+
+function advanceDevSeqState(company: CompanyProfile, issuedNumber: string): void {
+  const prev = readDevSeqState(company.id);
+  const parsed = parseInvoiceNumberParts(issuedNumber);
+  const nextSeq = Math.max(prev.lastIssuedSeq, parsed?.seq ?? prev.lastIssuedSeq + 1);
+  localStorage.setItem(
+    `${DEV_SEQ_KEY_PREFIX}${company.id}`,
+    JSON.stringify({
+      lastIssuedSeq: nextSeq,
+      lastIssuedNumber: issuedNumber,
+    }),
+  );
+}
+
+function resolveDevIssuedNumber(
+  company: CompanyProfile,
+  existing: Invoice[],
+  requestedNumber: string,
+  excludeInvoiceId?: string,
+): string {
+  const seqState = readDevSeqState(company.id);
+  const trimmed = requestedNumber.trim();
+  const parsed = parseInvoiceNumberParts(trimmed);
+  const hasConflict =
+    !trimmed ||
+    existing.some(
+      (inv) =>
+        inv.id !== excludeInvoiceId &&
+        (inv.status !== 'cancelled' || Boolean(inv.was_issued)) &&
+        inv.invoice_number.trim().toUpperCase() === trimmed.toUpperCase(),
+    );
+
+  if (!hasConflict && (!parsed || parsed.seq > seqState.lastIssuedSeq)) {
+    return trimmed;
+  }
+
+  let candidateSeq = seqState.lastIssuedSeq + 1;
+  let candidate = formatSequentialInvoiceNumber(
+    seqState.lastIssuedNumber,
+    company.invoice_prefix,
+    company.invoice_padding,
+    candidateSeq,
+  );
+  while (
+    existing.some(
+      (inv) =>
+        inv.id !== excludeInvoiceId &&
+        (inv.status !== 'cancelled' || Boolean(inv.was_issued)) &&
+        inv.invoice_number.trim().toUpperCase() === candidate.trim().toUpperCase(),
+    )
+  ) {
+    candidateSeq += 1;
+    candidate = formatSequentialInvoiceNumber(
+      seqState.lastIssuedNumber,
+      company.invoice_prefix,
+      company.invoice_padding,
+      candidateSeq,
+    );
+  }
+  return candidate;
+}
 
 function readDevInvoices(): Invoice[] {
   try {
@@ -55,7 +139,7 @@ function assertNoDuplicateActiveNumber(
   const conflict = invoices.find(
     (inv) =>
       inv.id !== excludeInvoiceId &&
-      inv.status !== 'cancelled' &&
+      (inv.status !== 'cancelled' || Boolean(inv.was_issued)) &&
       inv.invoice_number.trim().toUpperCase() === normalized,
   );
   if (conflict) {
@@ -305,6 +389,50 @@ export async function listInvoices(
   });
 }
 
+export async function fetchNextInvoiceNumber(
+  company: CompanyProfile,
+  invoices: Invoice[],
+  isDevBypass: boolean,
+): Promise<string> {
+  if (isDevBypass) {
+    const seqState = readDevSeqState(company.id);
+    return getNextInvoiceNumber(
+      invoices,
+      company.invoice_prefix ?? 'INV-',
+      company.invoice_padding ?? 3,
+      Math.max(company.last_issued_invoice_seq ?? 0, seqState.lastIssuedSeq),
+      seqState.lastIssuedNumber || company.last_issued_invoice_number || '',
+    );
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return getNextInvoiceNumber(
+      invoices,
+      company.invoice_prefix ?? 'INV-',
+      company.invoice_padding ?? 3,
+      company.last_issued_invoice_seq ?? 0,
+      company.last_issued_invoice_number ?? '',
+    );
+  }
+
+  const { data, error } = await supabase.rpc('get_next_invoice_number', {
+    p_company_id: company.id,
+  });
+
+  if (error || typeof data !== 'string' || !data.trim()) {
+    return getNextInvoiceNumber(
+      invoices,
+      company.invoice_prefix ?? 'INV-',
+      company.invoice_padding ?? 3,
+      company.last_issued_invoice_seq ?? 0,
+      company.last_issued_invoice_number ?? '',
+    );
+  }
+
+  return data.trim();
+}
+
 export async function createInvoice(
   company: CompanyProfile,
   customer: Customer | null,
@@ -313,20 +441,26 @@ export async function createInvoice(
   isDevBypass: boolean,
 ): Promise<Invoice> {
   const { totals, row } = buildInvoiceRecordPayload(company, customer, input, status);
-  const activityText =
-    status === 'sent'
-      ? `Issued invoice ${row.invoice_number} for ${formatCurrency(row.grand_total, row.currency_code)}.`
-      : `Created draft invoice ${row.invoice_number}.`;
 
   if (isDevBypass) {
     const existing = readDevInvoices();
-    assertNoDuplicateActiveNumber(existing, row.invoice_number);
+    const finalNumber =
+      status === 'sent'
+        ? resolveDevIssuedNumber(company, existing, row.invoice_number)
+        : row.invoice_number;
+    assertNoDuplicateActiveNumber(existing, finalNumber);
 
+    const activityText =
+      status === 'sent'
+        ? `Issued invoice ${finalNumber} for ${formatCurrency(row.grand_total, row.currency_code)}.`
+        : `Created draft invoice ${finalNumber}.`;
     const now = new Date().toISOString();
     const id = crypto.randomUUID();
     const created: Invoice = {
       id,
       ...row,
+      invoice_number: finalNumber,
+      was_issued: status === 'sent',
       archived_at: null,
       created_at: now,
       updated_at: now,
@@ -335,6 +469,9 @@ export async function createInvoice(
       activities: [makeActivity(id, company.id, status === 'sent' ? 'issued' : 'created_draft', activityText)],
     };
     writeDevInvoices([created, ...existing]);
+    if (status === 'sent') {
+      advanceDevSeqState(company, finalNumber);
+    }
     return created;
   }
 
@@ -349,7 +486,12 @@ export async function createInvoice(
 
   if (insertError) throw formatInvoiceWriteError(insertError, row.invoice_number);
 
-  const invoiceId = (inserted as Invoice).id;
+  const insertedInvoice = inserted as Invoice;
+  const invoiceId = insertedInvoice.id;
+  const activityText =
+    status === 'sent'
+      ? `Issued invoice ${insertedInvoice.invoice_number} for ${formatCurrency(row.grand_total, row.currency_code)}.`
+      : `Created draft invoice ${insertedInvoice.invoice_number}.`;
   if (totals.items.length > 0) {
     const itemPayloads = totals.items.map((item) => ({
       invoice_id: invoiceId,
@@ -400,10 +542,6 @@ export async function updateDraftInvoice(
 ): Promise<Invoice> {
   const { totals, row } = buildInvoiceRecordPayload(company, customer, input, status);
   const shouldLogActivity = status === 'sent' || !options?.skipActivity;
-  const activityText =
-    status === 'sent'
-      ? `Issued invoice ${row.invoice_number} for ${formatCurrency(row.grand_total, row.currency_code)}.`
-      : 'Draft updated';
   const activityChanges =
     status === 'draft' && options?.changedFields?.length
       ? { fields: options.changedFields }
@@ -411,7 +549,15 @@ export async function updateDraftInvoice(
 
   if (isDevBypass) {
     const existing = readDevInvoices();
-    assertNoDuplicateActiveNumber(existing, row.invoice_number, invoiceId);
+    const finalNumber =
+      status === 'sent'
+        ? resolveDevIssuedNumber(company, existing, row.invoice_number, invoiceId)
+        : row.invoice_number;
+    assertNoDuplicateActiveNumber(existing, finalNumber, invoiceId);
+    const activityText =
+      status === 'sent'
+        ? `Issued invoice ${finalNumber} for ${formatCurrency(row.grand_total, row.currency_code)}.`
+        : 'Draft updated';
     const now = new Date().toISOString();
     let updatedInvoice: Invoice | null = null;
     const next = existing.map((inv) => {
@@ -431,6 +577,8 @@ export async function updateDraftInvoice(
       updatedInvoice = {
         ...inv,
         ...row,
+        invoice_number: finalNumber,
+        was_issued: status === 'sent' ? true : Boolean(inv.was_issued),
         updated_at: now,
         items: totals.items.map((item) => ({ ...item, id: crypto.randomUUID() })),
         activities: nextActivity ? [nextActivity, ...(inv.activities ?? [])] : inv.activities ?? [],
@@ -439,6 +587,9 @@ export async function updateDraftInvoice(
     });
     if (!updatedInvoice) throw new Error('Draft invoice not found.');
     writeDevInvoices(next);
+    if (status === 'sent') {
+      advanceDevSeqState(company, finalNumber);
+    }
     return updatedInvoice;
   }
 
@@ -489,6 +640,12 @@ export async function updateDraftInvoice(
 
   if (updateError) throw formatInvoiceWriteError(updateError, row.invoice_number);
 
+  const updatedInvoice = updated as Invoice;
+  const activityText =
+    status === 'sent'
+      ? `Issued invoice ${updatedInvoice.invoice_number} for ${formatCurrency(row.grand_total, row.currency_code)}.`
+      : 'Draft updated';
+
   const activity = shouldLogActivity
     ? await appendSupabaseActivity(
         invoiceId,
@@ -500,7 +657,7 @@ export async function updateDraftInvoice(
     : null;
 
   return {
-    ...(updated as Invoice),
+    ...updatedInvoice,
     items: totals.items,
     payments: [],
     activities: activity ? [activity] : [],

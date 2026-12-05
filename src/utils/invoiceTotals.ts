@@ -112,31 +112,92 @@ export function getEffectiveInvoiceStatus(
   return 'sent';
 }
 
+export function parseInvoiceNumberParts(invoiceNumber: string): {
+  prefix: string;
+  seq: number;
+  padWidth: number;
+} | null {
+  const trimmed = (invoiceNumber || '').trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (!match) return null;
+  const seq = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(seq)) return null;
+  return {
+    prefix: match[1],
+    seq,
+    padWidth: match[2].length,
+  };
+}
+
+export function formatSequentialInvoiceNumber(
+  lastIssuedNumber: string | undefined,
+  defaultPrefix: string | undefined,
+  defaultPadding: number | undefined,
+  nextSeq: number,
+): string {
+  const parsed = lastIssuedNumber ? parseInvoiceNumberParts(lastIssuedNumber) : null;
+  const safePrefix = parsed ? parsed.prefix : defaultPrefix || 'INV-';
+  const safePadding = parsed
+    ? Math.min(8, Math.max(1, parsed.padWidth))
+    : Math.min(8, Math.max(1, Number(defaultPadding) || 3));
+  return `${safePrefix}${String(nextSeq).padStart(safePadding, '0')}`;
+}
+
 export function getNextInvoiceNumber(
-  invoices: Array<{ invoice_number: string; status: string }>,
+  invoices: Array<{
+    invoice_number: string;
+    status: string;
+    was_issued?: boolean;
+    issued_at?: string | null;
+    created_at?: string;
+  }>,
   prefix = 'INV-',
   padding = 3,
+  lastIssuedSeq = 0,
+  lastIssuedNumber = '',
 ): string {
-  const safePrefix = prefix || 'INV-';
-  const safePadding = Math.min(8, Math.max(1, Number(padding) || 3));
-  const used = new Set<number>();
+  const issuedInvoices = invoices
+    .filter((inv) => inv.was_issued || inv.status !== 'draft')
+    .sort((a, b) => {
+      const aTime = Date.parse(a.issued_at || a.created_at || '') || 0;
+      const bTime = Date.parse(b.issued_at || b.created_at || '') || 0;
+      return bTime - aTime;
+    });
 
+  const latestIssued = issuedInvoices[0];
+  const latestParsed = latestIssued ? parseInvoiceNumberParts(latestIssued.invoice_number) : null;
+  const trackedParsed = lastIssuedNumber ? parseInvoiceNumberParts(lastIssuedNumber) : null;
+
+  const effectiveLastNumber =
+    lastIssuedNumber && (trackedParsed?.seq ?? 0) >= (latestParsed?.seq ?? 0)
+      ? lastIssuedNumber
+      : latestIssued?.invoice_number || lastIssuedNumber;
+
+  const baseSeq = Math.max(lastIssuedSeq || 0, latestParsed?.seq ?? 0);
+  const used = new Set<string>();
   for (const inv of invoices) {
-    if (inv.status === 'cancelled') continue;
-    const raw = (inv.invoice_number || '').trim();
-    if (raw.toUpperCase().startsWith(safePrefix.toUpperCase())) {
-      const rest = raw.slice(safePrefix.length);
-      if (/^\d+$/.test(rest)) {
-        const num = Number.parseInt(rest, 10);
-        if (num > 0) used.add(num);
-      }
+    if (inv.status !== 'cancelled' || inv.was_issued) {
+      used.add((inv.invoice_number || '').trim().toUpperCase());
     }
   }
 
-  let candidate = 1;
-  while (used.has(candidate)) {
-    candidate += 1;
+  let candidateSeq = baseSeq + 1;
+  let candidate = formatSequentialInvoiceNumber(
+    effectiveLastNumber,
+    prefix,
+    padding,
+    candidateSeq,
+  );
+  while (used.has(candidate.trim().toUpperCase())) {
+    candidateSeq += 1;
+    candidate = formatSequentialInvoiceNumber(
+      effectiveLastNumber,
+      prefix,
+      padding,
+      candidateSeq,
+    );
   }
 
-  return `${safePrefix}${String(candidate).padStart(safePadding, '0')}`;
+  return candidate;
 }

@@ -192,6 +192,20 @@ export function InvoiceForm({
   const [invoiceNumber, setInvoiceNumber] = useState(
     restoredBackup?.invoiceNumber ?? initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
   );
+  const prevSuggestedNumberRef = useRef(suggestedInvoiceNumber);
+
+  useEffect(() => {
+    if (
+      !initialInvoice &&
+      !restoredBackup &&
+      prevSuggestedNumberRef.current !== suggestedInvoiceNumber
+    ) {
+      setInvoiceNumber((curr) =>
+        curr === prevSuggestedNumberRef.current ? suggestedInvoiceNumber : curr,
+      );
+      prevSuggestedNumberRef.current = suggestedInvoiceNumber;
+    }
+  }, [initialInvoice, restoredBackup, suggestedInvoiceNumber]);
   const [invoiceDate, setInvoiceDate] = useState(
     restoredBackup?.invoiceDate ?? initialInvoice?.invoice_date ?? todayIso(),
   );

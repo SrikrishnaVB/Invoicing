@@ -14,6 +14,8 @@ export interface CompanyProfile {
   qr_code_url?: string;
   invoice_prefix?: string;
   invoice_padding?: number;
+  last_issued_invoice_seq?: number;
+  last_issued_invoice_number?: string;
   gst_rates?: number[];
   default_currency: string;
   payment_instructions: string;
@@ -172,6 +174,7 @@ export interface Invoice {
   gst_total: number;
   grand_total: number;
   amount_paid: number;
+  was_issued?: boolean;
   issued_at: string | null;
   archived_at?: string | null;
   cloud_provider?: CloudProvider | null;

@@ -11,6 +11,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  MessageCircle,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -20,7 +21,11 @@ import { INVOICE_STATUS_LABELS } from '../../data/sampleDashboard';
 import type { CloudProvider, Invoice } from '../../types/domain';
 import { amountInWords, formatCurrency } from '../../utils/currency';
 import { formatInvoiceDate } from '../../utils/dateFormat';
-import { downloadInvoicePdf, printInvoicePdf } from '../../utils/invoicePdf';
+import {
+  downloadInvoicePdf,
+  printInvoicePdf,
+  shareInvoicePdfToWhatsApp,
+} from '../../utils/invoicePdf';
 import { getRemainingBalance } from '../../utils/invoiceTotals';
 
 interface InvoicePreviewProps {
@@ -57,6 +62,8 @@ export function InvoicePreview({
   const sheetRef = useRef<HTMLElement | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [printingPdf, setPrintingPdf] = useState(false);
+  const [sharingWhatsApp, setSharingWhatsApp] = useState(false);
+  const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
   const [uploadingCloud, setUploadingCloud] = useState(false);
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [expandedActivityIds, setExpandedActivityIds] = useState<Record<string, boolean>>({});
@@ -98,12 +105,45 @@ export function InvoicePreview({
   };
 
   const handlePrintPdf = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf) return;
+    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
     setPrintingPdf(true);
     try {
       await printInvoicePdf(sheetRef.current);
     } finally {
       setPrintingPdf(false);
+    }
+  };
+
+  const handleShareWhatsApp = async () => {
+    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
+    setSharingWhatsApp(true);
+    setWhatsAppNotice(null);
+    try {
+      const result = await shareInvoicePdfToWhatsApp(sheetRef.current, {
+        invoiceNumber: invoice.invoice_number,
+        buyerName: invoice.buyer_name,
+        formattedAmount: formatCurrency(invoice.grand_total, currency),
+        invoiceDate: formatInvoiceDate(invoice.invoice_date),
+        cloudUrl: invoice.cloud_file_url,
+      });
+      if (result.mode === 'download-and-wa') {
+        setWhatsAppNotice(
+          `Downloaded ${result.filename} and opened WhatsApp. Attach the downloaded PDF in your chat to send it.`,
+        );
+      } else {
+        setWhatsAppNotice(`Shared ${result.filename} to WhatsApp.`);
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') {
+        return;
+      }
+      setWhatsAppNotice(
+        error instanceof Error
+          ? error.message
+          : 'Could not share invoice PDF to WhatsApp.',
+      );
+    } finally {
+      setSharingWhatsApp(false);
     }
   };
   const remaining = getRemainingBalance(invoice.grand_total, invoice.amount_paid);
@@ -233,7 +273,7 @@ export function InvoicePreview({
             type="button"
             className="btn btn-primary"
             onClick={() => void handleDownloadPdf()}
-            disabled={downloadingPdf || printingPdf}
+            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
           >
             <Download size={15} aria-hidden="true" />
             <span>{downloadingPdf ? 'Generating PDF...' : 'Download PDF'}</span>
@@ -241,14 +281,47 @@ export function InvoicePreview({
           <button
             type="button"
             className="btn btn-ghost"
+            onClick={() => void handleShareWhatsApp()}
+            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
+            title="Share invoice PDF via WhatsApp"
+          >
+            <MessageCircle size={15} aria-hidden="true" />
+            <span>{sharingWhatsApp ? 'Preparing PDF...' : 'Share to WhatsApp'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
             onClick={() => void handlePrintPdf()}
-            disabled={downloadingPdf || printingPdf}
+            disabled={downloadingPdf || printingPdf || sharingWhatsApp}
           >
             <Printer size={15} aria-hidden="true" />
             <span>{printingPdf ? 'Preparing Print...' : 'Print'}</span>
           </button>
         </div>
       </div>
+
+      {whatsAppNotice && (
+        <div
+          className="alert-box alert-info no-print"
+          role="status"
+          style={{
+            marginBottom: 16,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <span>{whatsAppNotice}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setWhatsAppNotice(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {(uploadingCloud ||
         invoice.cloud_upload_status === 'uploaded' ||
