@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import {
   Archive,
   ArrowLeft,
@@ -61,7 +60,6 @@ export function InvoicePreview({
   const [uploadingCloud, setUploadingCloud] = useState(false);
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [expandedActivityIds, setExpandedActivityIds] = useState<Record<string, boolean>>({});
-  const [officialQrDataUrl, setOfficialQrDataUrl] = useState<string>('');
   const triggeredAutoUploadRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -86,35 +84,6 @@ export function InvoicePreview({
       setUploadingCloud(false);
     }
   };
-
-  const hasOfficialIrp = Boolean(invoice.irn?.trim() && invoice.signed_qr_code?.trim());
-
-  useEffect(() => {
-    let cancelled = false;
-    const rawQr = invoice.signed_qr_code?.trim() ?? '';
-    if (!invoice.irn?.trim() || !rawQr) {
-      setOfficialQrDataUrl('');
-      return;
-    }
-    if (
-      rawQr.startsWith('data:image/') ||
-      rawQr.startsWith('http://') ||
-      rawQr.startsWith('https://')
-    ) {
-      setOfficialQrDataUrl(rawQr);
-      return;
-    }
-    QRCode.toDataURL(rawQr, { width: 160, margin: 1 })
-      .then((url) => {
-        if (!cancelled) setOfficialQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setOfficialQrDataUrl('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [invoice.irn, invoice.signed_qr_code]);
 
   const currency = invoice.currency_code || 'INR';
 
@@ -698,46 +667,6 @@ export function InvoicePreview({
                             </>
                           )}
                         </div>
-                      </div>
-                    </section>
-
-                    <section className="a4-einvoice-section">
-                      <div className="a4-einvoice-info">
-                        <div className="a4-box-heading">E-Invoice (IRP)</div>
-                        {hasOfficialIrp ? (
-                          <div className="a4-einvoice-meta">
-                            <div>
-                              <strong>IRN:</strong>{' '}
-                              <span className="mono">{invoice.irn}</span>
-                            </div>
-                            {invoice.ack_no && (
-                              <div>
-                                <strong>Ack No.:</strong>{' '}
-                                <span className="mono">{invoice.ack_no}</span>
-                                {invoice.ack_date ? ` · ${invoice.ack_date}` : ''}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <p className="a4-text-line">
-                            Official e-invoice QR unavailable (IRP integration not configured).
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="a4-einvoice-qr-box">
-                        {hasOfficialIrp && officialQrDataUrl ? (
-                          <img
-                            src={officialQrDataUrl}
-                            alt="Official E-Invoice QR Code"
-                            className="a4-qr-image"
-                          />
-                        ) : (
-                          <div className="a4-qr-unavailable">
-                            <span>E-Invoice QR</span>
-                            <span>Unavailable</span>
-                          </div>
-                        )}
                       </div>
                     </section>
 
