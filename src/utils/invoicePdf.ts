@@ -218,7 +218,7 @@ function extractInvoiceSequenceNumber(invoiceNumber: string): string {
   const trimmed = (invoiceNumber || '').trim();
   const matches = trimmed.match(/\d+/g);
   if (!matches || matches.length === 0) {
-    return trimmed.replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ').trim() || '0';
+    return trimmed.replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ').replace(/\s+/g, ' ').trim() || '0';
   }
   const lastDigits = matches[matches.length - 1];
   const parsed = Number.parseInt(lastDigits, 10);
@@ -231,11 +231,11 @@ export function buildDownloadedInvoiceFilename(
 ): string {
   const seq = extractInvoiceSequenceNumber(invoiceNumber);
   const safeCompany = (companyName || 'Company')
-    .replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ')
+    .replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   const baseName = `INV NO ${seq}${safeCompany ? ` ${safeCompany}` : ''}`
-    .replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ')
+    .replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   return `${baseName}.pdf`;

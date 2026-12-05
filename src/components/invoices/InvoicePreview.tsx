@@ -122,7 +122,7 @@ export function InvoicePreview({
     if (!sheetRef.current || downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(sheetRef.current, invoice.invoice_number, invoice.seller_name);
+      await downloadInvoicePdf(sheetRef.current, invoice.invoice_number, invoice.buyer_name);
     } finally {
       setDownloadingPdf(false);
     }
