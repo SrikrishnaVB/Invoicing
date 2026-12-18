@@ -30,6 +30,7 @@ import { getRemainingBalance } from '../../utils/invoiceTotals';
 
 interface InvoicePreviewProps {
   invoice: Invoice;
+  companyBusinessSubtitle?: string;
   pendingUploadProvider?: CloudProvider | null;
   onUploadCloud?: (
     sheetEl: HTMLElement,
@@ -48,6 +49,7 @@ interface InvoicePreviewProps {
 
 export function InvoicePreview({
   invoice,
+  companyBusinessSubtitle,
   pendingUploadProvider,
   onUploadCloud,
   onBack,
@@ -154,6 +156,73 @@ export function InvoicePreview({
 
   const shipToName = invoice.ship_to_name?.trim() || invoice.buyer_name;
   const shipToAddress = invoice.ship_to_address?.trim() || invoice.buyer_billing_address;
+  const businessSubtitle = (
+    invoice.seller_business_subtitle ||
+    companyBusinessSubtitle ||
+    ''
+  ).trim();
+
+  const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+
+  const nonZeroRates = Array.from(
+    new Set(
+      invoice.items
+        .map((item) => (invoice.gst_mode === 'none' ? 0 : Number(item.gst_rate) || 0))
+        .filter((rate) => rate > 0),
+    ),
+  );
+  const singleGstRate = nonZeroRates.length === 1 ? nonZeroRates[0] : null;
+  const halfSingleRate = singleGstRate !== null ? round2(singleGstRate / 2) : null;
+
+  interface TaxSummaryRow {
+    key: string;
+    hsnSac: string;
+    gstRate: number;
+    taxableValue: number;
+    cgstRate: number;
+    cgstAmount: number;
+    sgstRate: number;
+    sgstAmount: number;
+    igstRate: number;
+    igstAmount: number;
+    totalTax: number;
+  }
+
+  const taxSummaryMap = new Map<string, TaxSummaryRow>();
+  for (const item of invoice.items) {
+    const hsnSac = (item.hsn_sac ?? '').trim() || '—';
+    const rate = invoice.gst_mode === 'none' ? 0 : Number(item.gst_rate) || 0;
+    const key = `${hsnSac}__${rate}`;
+    const taxable = Number(item.taxable_amount) || 0;
+    const gstAmt = invoice.gst_mode === 'none' ? 0 : Number(item.gst_amount) || 0;
+    const cgstAmt = invoice.gst_mode === 'cgst_sgst' ? round2(gstAmt / 2) : 0;
+    const sgstAmt = invoice.gst_mode === 'cgst_sgst' ? round2(gstAmt - cgstAmt) : 0;
+    const igstAmt = invoice.gst_mode === 'igst' ? gstAmt : 0;
+
+    const existing = taxSummaryMap.get(key);
+    if (existing) {
+      existing.taxableValue = round2(existing.taxableValue + taxable);
+      existing.cgstAmount = round2(existing.cgstAmount + cgstAmt);
+      existing.sgstAmount = round2(existing.sgstAmount + sgstAmt);
+      existing.igstAmount = round2(existing.igstAmount + igstAmt);
+      existing.totalTax = round2(existing.totalTax + gstAmt);
+    } else {
+      taxSummaryMap.set(key, {
+        key,
+        hsnSac,
+        gstRate: rate,
+        taxableValue: round2(taxable),
+        cgstRate: invoice.gst_mode === 'cgst_sgst' ? round2(rate / 2) : 0,
+        cgstAmount: cgstAmt,
+        sgstRate: invoice.gst_mode === 'cgst_sgst' ? round2(rate / 2) : 0,
+        sgstAmount: sgstAmt,
+        igstRate: invoice.gst_mode === 'igst' ? rate : 0,
+        igstAmount: igstAmt,
+        totalTax: round2(gstAmt),
+      });
+    }
+  }
+  const taxSummaryRows = Array.from(taxSummaryMap.values());
 
   return (
     <div>
@@ -404,367 +473,422 @@ export function InvoicePreview({
         </div>
       )}
 
-      <article ref={sheetRef} className="a4-invoice-sheet">
-        <table className="a4-print-shell">
-          <thead className="a4-repeat-header">
-            <tr>
-              <td>
-                {/* 1. Header: Seller Info + Prominent TAX INVOICE Title */}
-                <header className="a4-header-box">
-                  <div className="a4-seller-block">
-                    <h2 className="a4-company-name">{invoice.seller_name}</h2>
-                    {invoice.seller_address && (
-                      <p className="a4-text-line">{invoice.seller_address}</p>
+      <article ref={sheetRef} className="a4-invoice-sheet a4-ref-sheet">
+        <div className="a4-top-title-bar">
+          <div className="a4-tax-invoice-centered">TAX INVOICE</div>
+          <div className="a4-top-status no-print">
+            <span className={`status-badge status-${invoice.status}`}>
+              {INVOICE_STATUS_LABELS[invoice.status]}
+            </span>
+          </div>
+        </div>
+
+        <div className="a4-outer-frame">
+          {/* 1. Header: Large Left Company Area + Right Invoice/Dispatch Details Block */}
+          <section className="a4-ref-header-grid">
+            <div className="a4-ref-seller-col">
+              <h2 className="a4-company-name">{invoice.seller_name}</h2>
+              {invoice.seller_address && (
+                <p className="a4-text-line">{invoice.seller_address}</p>
+              )}
+              {invoice.seller_contact && (
+                <p className="a4-text-line">{invoice.seller_contact}</p>
+              )}
+              {(invoice.seller_gstin || invoice.seller_msme_number) && (
+                <div className="a4-seller-ids">
+                  {invoice.seller_gstin && (
+                    <span>
+                      <strong>GSTIN:</strong>{' '}
+                      <span className="mono">{invoice.seller_gstin}</span>
+                    </span>
+                  )}
+                  {invoice.seller_msme_number && (
+                    <span>
+                      <strong>MSME / Udyam:</strong>{' '}
+                      <span className="mono">{invoice.seller_msme_number}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="a4-ref-meta-grid">
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">Invoice No.</span>
+                <span className="a4-ref-val mono">{invoice.invoice_number}</span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">Dated</span>
+                <span className="a4-ref-val">{formatInvoiceDate(invoice.invoice_date)}</span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">P.O. No.</span>
+                <span className="a4-ref-val mono">{invoice.po_number?.trim() || '\u00A0'}</span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">P.O. Date</span>
+                <span className="a4-ref-val">
+                  {invoice.po_date?.trim() ? formatInvoiceDate(invoice.po_date) : '\u00A0'}
+                </span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">Dispatched Through</span>
+                <span className="a4-ref-val">
+                  {invoice.dispatched_through?.trim() || '\u00A0'}
+                </span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">Destination</span>
+                <span className="a4-ref-val">{invoice.destination?.trim() || '\u00A0'}</span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">E-Way Bill No.</span>
+                <span className="a4-ref-val mono">
+                  {invoice.eway_bill_number?.trim() || '\u00A0'}
+                </span>
+              </div>
+              <div className="a4-ref-meta-cell">
+                <span className="a4-ref-label">Vehicle No.</span>
+                <span className="a4-ref-val mono">
+                  {invoice.vehicle_number?.trim() || '\u00A0'}
+                </span>
+              </div>
+            </div>
+          </section>
+
+          {/* 2. Side-by-Side BILLED TO & SHIPPED TO */}
+          <section className="a4-address-grid">
+            <div className="a4-address-box">
+              <div className="a4-box-heading">BILLED TO</div>
+              <div className="a4-party-name">{invoice.buyer_name || '\u00A0'}</div>
+              {invoice.buyer_billing_address && (
+                <p className="a4-text-line">{invoice.buyer_billing_address}</p>
+              )}
+              {invoice.buyer_contact_person && (
+                <p className="a4-text-line">Attn: {invoice.buyer_contact_person}</p>
+              )}
+              {(invoice.buyer_phone || invoice.buyer_email) && (
+                <p className="a4-text-line">
+                  {[invoice.buyer_phone, invoice.buyer_email].filter(Boolean).join(' · ')}
+                </p>
+              )}
+              {invoice.buyer_gstin && (
+                <p className="a4-text-line">
+                  <strong>GSTIN:</strong> <span className="mono">{invoice.buyer_gstin}</span>
+                </p>
+              )}
+            </div>
+
+            <div className="a4-address-box">
+              <div className="a4-box-heading">SHIPPED TO</div>
+              <div className="a4-party-name">{shipToName || '\u00A0'}</div>
+              {shipToAddress && <p className="a4-text-line">{shipToAddress}</p>}
+              {invoice.buyer_gstin && (
+                <p className="a4-text-line">
+                  <strong>GSTIN:</strong> <span className="mono">{invoice.buyer_gstin}</span>
+                </p>
+              )}
+              {invoice.place_of_supply && (
+                <p className="a4-text-line">
+                  <strong>Place of Supply:</strong> {invoice.place_of_supply}
+                </p>
+              )}
+            </div>
+          </section>
+
+          {/* 3. Item Table (extends close to bottom of page) */}
+          <div className="a4-table-wrap a4-ref-items-wrap">
+            <table className="a4-items-table a4-ref-items-table">
+              <thead>
+                <tr>
+                  <th style={{ width: 32 }}>S.No</th>
+                  <th>Description of Goods / Services</th>
+                  <th style={{ width: 70 }}>HSN/SAC</th>
+                  <th className="text-right" style={{ width: 54 }}>
+                    GST Rate
+                  </th>
+                  <th className="text-right" style={{ width: 48 }}>
+                    Qty
+                  </th>
+                  <th className="text-right" style={{ width: 80 }}>
+                    Rate
+                  </th>
+                  <th style={{ width: 46 }}>Unit</th>
+                  <th className="text-right" style={{ width: 92 }}>
+                    Amount
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {invoice.items.map((item, idx) => (
+                  <tr key={item.id ?? idx}>
+                    <td>{idx + 1}</td>
+                    <td>
+                      <div>{item.description}</div>
+                      {item.discount_amount > 0 && (
+                        <div className="a4-item-discount">
+                          Less Discount: -{formatCurrency(item.discount_amount, currency)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="mono">{item.hsn_sac || ''}</td>
+                    <td className="text-right mono">
+                      {invoice.gst_mode === 'none' ? '0%' : `${item.gst_rate}%`}
+                    </td>
+                    <td className="text-right mono">{item.quantity}</td>
+                    <td className="text-right mono">
+                      {formatCurrency(item.unit_price, currency)}
+                    </td>
+                    <td>{item.unit || ''}</td>
+                    <td className="text-right mono">
+                      {formatCurrency(item.taxable_amount, currency)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+
+            <div className="a4-items-spacer" />
+
+            <table className="a4-items-table a4-items-totals-rows">
+              <tbody>
+                {invoice.discount_total > 0 && (
+                  <tr>
+                    <td className="text-right a4-sum-label">Taxable Value</td>
+                    <td className="text-right mono a4-sum-val">
+                      {formatCurrency(invoice.taxable_total, currency)}
+                    </td>
+                  </tr>
+                )}
+                {invoice.gst_mode === 'cgst_sgst' && (
+                  <>
+                    <tr>
+                      <td className="text-right a4-sum-label">
+                        CGST{halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}
+                      </td>
+                      <td className="text-right mono a4-sum-val">
+                        {formatCurrency(invoice.cgst_total, currency)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="text-right a4-sum-label">
+                        SGST{halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}
+                      </td>
+                      <td className="text-right mono a4-sum-val">
+                        {formatCurrency(invoice.sgst_total, currency)}
+                      </td>
+                    </tr>
+                  </>
+                )}
+                {invoice.gst_mode === 'igst' && (
+                  <tr>
+                    <td className="text-right a4-sum-label">
+                      IGST{singleGstRate !== null ? ` (${singleGstRate}%)` : ''}
+                    </td>
+                    <td className="text-right mono a4-sum-val">
+                      {formatCurrency(invoice.igst_total, currency)}
+                    </td>
+                  </tr>
+                )}
+                <tr className="a4-grand-total-row">
+                  <td className="text-right a4-sum-label">Total</td>
+                  <td className="text-right mono a4-sum-val">
+                    {formatCurrency(invoice.grand_total, currency)}
+                  </td>
+                </tr>
+                {invoice.amount_paid > 0 && (
+                  <>
+                    <tr>
+                      <td className="text-right a4-sum-label">Amount Paid</td>
+                      <td className="text-right mono a4-sum-val">
+                        {formatCurrency(invoice.amount_paid, currency)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="text-right a4-sum-label">Balance Due</td>
+                      <td className="text-right mono a4-sum-val">
+                        {formatCurrency(remaining, currency)}
+                      </td>
+                    </tr>
+                  </>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* 4. Amount Chargeable in Words */}
+          <div className="a4-words-strip">
+            <span className="a4-box-heading" style={{ marginBottom: 0 }}>
+              Amount Chargeable (in words):
+            </span>{' '}
+            <span className="a4-words-inline">
+              {amountInWords(invoice.grand_total, currency)}
+            </span>
+          </div>
+
+          {/* 5. Tax Summary Table + Tax Amount in Words */}
+          <div className="a4-final-block">
+            <table className="a4-tax-summary-table">
+              <thead>
+                <tr>
+                  <th rowSpan={2}>HSN/SAC</th>
+                  <th rowSpan={2} className="text-right">
+                    Taxable Value
+                  </th>
+                  {invoice.gst_mode === 'igst' ? (
+                    <th colSpan={2} className="text-center">
+                      Integrated Tax (IGST)
+                    </th>
+                  ) : (
+                    <>
+                      <th colSpan={2} className="text-center">
+                        Central Tax (CGST)
+                      </th>
+                      <th colSpan={2} className="text-center">
+                        State Tax (SGST)
+                      </th>
+                    </>
+                  )}
+                  <th rowSpan={2} className="text-right">
+                    Total Tax Amount
+                  </th>
+                </tr>
+                <tr>
+                  {invoice.gst_mode === 'igst' ? (
+                    <>
+                      <th className="text-right">Rate</th>
+                      <th className="text-right">Amount</th>
+                    </>
+                  ) : (
+                    <>
+                      <th className="text-right">Rate</th>
+                      <th className="text-right">Amount</th>
+                      <th className="text-right">Rate</th>
+                      <th className="text-right">Amount</th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {taxSummaryRows.map((row) => (
+                  <tr key={row.key}>
+                    <td className="mono">{row.hsnSac}</td>
+                    <td className="text-right mono">
+                      {formatCurrency(row.taxableValue, currency)}
+                    </td>
+                    {invoice.gst_mode === 'igst' ? (
+                      <>
+                        <td className="text-right mono">{row.igstRate}%</td>
+                        <td className="text-right mono">
+                          {formatCurrency(row.igstAmount, currency)}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="text-right mono">{row.cgstRate}%</td>
+                        <td className="text-right mono">
+                          {formatCurrency(row.cgstAmount, currency)}
+                        </td>
+                        <td className="text-right mono">{row.sgstRate}%</td>
+                        <td className="text-right mono">
+                          {formatCurrency(row.sgstAmount, currency)}
+                        </td>
+                      </>
                     )}
-                    {invoice.seller_contact && (
-                      <p className="a4-text-line">{invoice.seller_contact}</p>
-                    )}
-                    {(invoice.seller_gstin || invoice.seller_msme_number) && (
-                      <div className="a4-seller-ids">
-                        {invoice.seller_gstin && (
-                          <span>
-                            <strong>GSTIN:</strong>{' '}
-                            <span className="mono">{invoice.seller_gstin}</span>
-                          </span>
-                        )}
-                        {invoice.seller_msme_number && (
-                          <span>
-                            <strong>MSME / Udyam:</strong>{' '}
-                            <span className="mono">{invoice.seller_msme_number}</span>
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <td className="text-right mono">
+                      {formatCurrency(row.totalTax, currency)}
+                    </td>
+                  </tr>
+                ))}
+                <tr className="a4-tax-summary-total">
+                  <td>Total</td>
+                  <td className="text-right mono">
+                    {formatCurrency(invoice.taxable_total, currency)}
+                  </td>
+                  {invoice.gst_mode === 'igst' ? (
+                    <>
+                      <td />
+                      <td className="text-right mono">
+                        {formatCurrency(invoice.igst_total, currency)}
+                      </td>
+                    </>
+                  ) : (
+                    <>
+                      <td />
+                      <td className="text-right mono">
+                        {formatCurrency(invoice.cgst_total, currency)}
+                      </td>
+                      <td />
+                      <td className="text-right mono">
+                        {formatCurrency(invoice.sgst_total, currency)}
+                      </td>
+                    </>
+                  )}
+                  <td className="text-right mono">
+                    {formatCurrency(invoice.gst_total, currency)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div className="a4-words-strip">
+              <span className="a4-box-heading" style={{ marginBottom: 0 }}>
+                Tax Amount (in words):
+              </span>{' '}
+              <span className="a4-words-inline">
+                {amountInWords(invoice.gst_total, currency)}
+              </span>
+            </div>
+
+            {/* 6. Terms/Notes & Bank Details */}
+            <section className="a4-ref-footer-details">
+              <div className="a4-ref-terms-col">
+                <div className="a4-box-heading">Terms &amp; Notes</div>
+                <p className="a4-text-line" style={{ whiteSpace: 'pre-line' }}>
+                  {invoice.notes?.trim()
+                    ? invoice.notes
+                    : 'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.'}
+                </p>
+              </div>
+
+              <div className="a4-ref-bank-col">
+                <div className="a4-box-heading">Company&apos;s Bank Details</div>
+                {invoice.seller_payment_instructions?.trim() && (
+                  <p className="a4-text-line a4-bank-details">
+                    {invoice.seller_payment_instructions}
+                  </p>
+                )}
+                {invoice.seller_qr_code_url && (
+                  <div className="a4-qr-inline">
+                    <img
+                      src={invoice.seller_qr_code_url}
+                      alt="Payment QR Code"
+                      className="a4-qr-image"
+                    />
                   </div>
+                )}
+              </div>
+            </section>
 
-                  <div className="a4-title-block">
-                    <div className="a4-tax-invoice-title">TAX INVOICE</div>
-                    <div className="a4-header-inv-num mono">#{invoice.invoice_number}</div>
-                    <div className="no-print" style={{ marginTop: 4 }}>
-                      <span className={`status-badge status-${invoice.status}`}>
-                        {INVOICE_STATUS_LABELS[invoice.status]}
-                      </span>
-                    </div>
-                  </div>
-                </header>
-              </td>
-            </tr>
-          </thead>
-
-          <tbody>
-            <tr>
-              <td>
-                <div className="a4-page-body">
-                  {/* 2. Compact Two-Column Invoice Details Block */}
-                  <section className="a4-meta-2col">
-                    <div className="a4-meta-col">
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">Invoice No.</span>
-                        <span className="a4-kv-val mono">{invoice.invoice_number}</span>
-                      </div>
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">Invoice Date</span>
-                        <span className="a4-kv-val">{formatInvoiceDate(invoice.invoice_date)}</span>
-                      </div>
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">Payment Terms</span>
-                        <span className="a4-kv-val">{invoice.payment_terms || '—'}</span>
-                      </div>
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">Due Date</span>
-                        <span className="a4-kv-val">{formatInvoiceDate(invoice.due_date)}</span>
-                      </div>
-                    </div>
-
-                    <div className="a4-meta-col">
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">E-Way Bill No.</span>
-                        <span className="a4-kv-val mono">{invoice.eway_bill_number || '—'}</span>
-                      </div>
-                      <div className="a4-kv-row">
-                        <span className="a4-kv-label">Vehicle No.</span>
-                        <span className="a4-kv-val mono">{invoice.vehicle_number || '—'}</span>
-                      </div>
-                      {invoice.place_of_supply && (
-                        <div className="a4-kv-row">
-                          <span className="a4-kv-label">Place of Supply</span>
-                          <span className="a4-kv-val">{invoice.place_of_supply}</span>
-                        </div>
-                      )}
-                    </div>
-                  </section>
-
-                  {/* 3. Side-by-Side Bill To & Ship To */}
-                  <section className="a4-address-grid">
-                    <div className="a4-address-box">
-                      <div className="a4-box-heading">Bill To</div>
-                      <div className="a4-party-name">
-                        {invoice.buyer_name || 'Customer not selected'}
-                      </div>
-                      {invoice.buyer_billing_address && (
-                        <p className="a4-text-line">{invoice.buyer_billing_address}</p>
-                      )}
-                      {invoice.buyer_contact_person && (
-                        <p className="a4-text-line">Attn: {invoice.buyer_contact_person}</p>
-                      )}
-                      {(invoice.buyer_phone || invoice.buyer_email) && (
-                        <p className="a4-text-line">
-                          {[invoice.buyer_phone, invoice.buyer_email].filter(Boolean).join(' · ')}
-                        </p>
-                      )}
-                      {invoice.buyer_gstin && (
-                        <p className="a4-text-line">
-                          <strong>GSTIN:</strong>{' '}
-                          <span className="mono">{invoice.buyer_gstin}</span>
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="a4-address-box">
-                      <div className="a4-box-heading">Ship To</div>
-                      <div className="a4-party-name">{shipToName || 'Customer not selected'}</div>
-                      {shipToAddress && <p className="a4-text-line">{shipToAddress}</p>}
-                      {invoice.buyer_gstin && (
-                        <p className="a4-text-line">
-                          <strong>GSTIN:</strong>{' '}
-                          <span className="mono">{invoice.buyer_gstin}</span>
-                        </p>
-                      )}
-                    </div>
-                  </section>
-
-                  {/* 4. Line Items Table Container (fills available A4 height naturally) */}
-                  <div className="a4-table-wrap">
-                    <table className="a4-items-table">
-                      <thead>
-                        <tr>
-                          <th style={{ width: 28 }}>#</th>
-                          <th>Item Description</th>
-                          <th style={{ width: 72 }}>HSN/SAC</th>
-                          <th className="text-right" style={{ width: 48 }}>
-                            Qty
-                          </th>
-                          <th className="text-right" style={{ width: 82 }}>
-                            Rate
-                          </th>
-                          {invoice.gst_mode === 'cgst_sgst' && (
-                            <>
-                              <th className="text-right" style={{ width: 48 }}>
-                                CGST%
-                              </th>
-                              <th className="text-right" style={{ width: 74 }}>
-                                CGST Amt
-                              </th>
-                              <th className="text-right" style={{ width: 48 }}>
-                                SGST%
-                              </th>
-                              <th className="text-right" style={{ width: 74 }}>
-                                SGST Amt
-                              </th>
-                            </>
-                          )}
-                          {invoice.gst_mode === 'igst' && (
-                            <>
-                              <th className="text-right" style={{ width: 52 }}>
-                                IGST%
-                              </th>
-                              <th className="text-right" style={{ width: 78 }}>
-                                IGST Amt
-                              </th>
-                            </>
-                          )}
-                          <th className="text-right" style={{ width: 88 }}>
-                            Amount
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {invoice.items.map((item, idx) => {
-                          const halfRate =
-                            Math.round((item.gst_rate / 2 + Number.EPSILON) * 100) / 100;
-                          const cgstAmt =
-                            Math.round((item.gst_amount / 2 + Number.EPSILON) * 100) / 100;
-                          const sgstAmt =
-                            Math.round((item.gst_amount - cgstAmt + Number.EPSILON) * 100) / 100;
-
-                          return (
-                            <tr key={item.id ?? idx}>
-                              <td>{idx + 1}</td>
-                              <td>
-                                <div>{item.description}</div>
-                                {item.discount_amount > 0 && (
-                                  <div className="a4-item-discount">
-                                    Discount: -{formatCurrency(item.discount_amount, currency)}
-                                  </div>
-                                )}
-                              </td>
-                              <td className="mono">{item.hsn_sac || '—'}</td>
-                              <td className="text-right mono">
-                                {item.quantity}
-                                {item.unit ? ` ${item.unit}` : ''}
-                              </td>
-                              <td className="text-right mono">
-                                {formatCurrency(item.unit_price, currency)}
-                              </td>
-                              {invoice.gst_mode === 'cgst_sgst' && (
-                                <>
-                                  <td className="text-right mono">{halfRate}%</td>
-                                  <td className="text-right mono">
-                                    {formatCurrency(cgstAmt, currency)}
-                                  </td>
-                                  <td className="text-right mono">{halfRate}%</td>
-                                  <td className="text-right mono">
-                                    {formatCurrency(sgstAmt, currency)}
-                                  </td>
-                                </>
-                              )}
-                              {invoice.gst_mode === 'igst' && (
-                                <>
-                                  <td className="text-right mono">{item.gst_rate}%</td>
-                                  <td className="text-right mono">
-                                    {formatCurrency(item.gst_amount, currency)}
-                                  </td>
-                                </>
-                              )}
-                              <td className="text-right mono">
-                                {formatCurrency(item.line_total, currency)}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {/* 5. Lower Section + Signature Block (kept together on final page) */}
-                  <div className="a4-final-block">
-                    <section className="a4-bottom-grid">
-                      <div className="a4-bottom-left">
-                        <div className="a4-bottom-block">
-                          <div className="a4-box-heading">Total Amount (in words)</div>
-                          <div className="a4-words-value">
-                            {amountInWords(invoice.grand_total, currency)}
-                          </div>
-                        </div>
-
-                        <div className="a4-bottom-block">
-                          <div className="a4-box-heading">Bank &amp; Payment Details</div>
-                          <p className="a4-text-line a4-bank-details">
-                            {invoice.seller_payment_instructions || '—'}
-                          </p>
-                        </div>
-
-                        <div className="a4-bottom-block">
-                          <div className="a4-box-heading">Note:</div>
-                          <p className="a4-text-line" style={{ whiteSpace: 'pre-line' }}>
-                            {invoice.notes?.trim()
-                              ? invoice.notes
-                              : 'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.'}
-                          </p>
-                        </div>
-
-                        {invoice.seller_qr_code_url && (
-                          <div className="a4-bottom-block a4-qr-inline">
-                            <div className="a4-box-heading">Payment QR</div>
-                            <img
-                              src={invoice.seller_qr_code_url}
-                              alt="Payment QR Code"
-                              className="a4-qr-image"
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="a4-bottom-right">
-                        <div className="a4-totals-table">
-                          <div className="a4-total-row">
-                            <span>Subtotal</span>
-                            <span className="mono">{formatCurrency(invoice.subtotal, currency)}</span>
-                          </div>
-                          {invoice.discount_total > 0 && (
-                            <div className="a4-total-row">
-                              <span>Discounts</span>
-                              <span className="mono">
-                                -{formatCurrency(invoice.discount_total, currency)}
-                              </span>
-                            </div>
-                          )}
-                          <div className="a4-total-row">
-                            <span>Taxable Value</span>
-                            <span className="mono">
-                              {formatCurrency(invoice.taxable_total, currency)}
-                            </span>
-                          </div>
-                          {invoice.gst_mode === 'cgst_sgst' && (
-                            <>
-                              <div className="a4-total-row">
-                                <span>CGST</span>
-                                <span className="mono">
-                                  {formatCurrency(invoice.cgst_total, currency)}
-                                </span>
-                              </div>
-                              <div className="a4-total-row">
-                                <span>SGST</span>
-                                <span className="mono">
-                                  {formatCurrency(invoice.sgst_total, currency)}
-                                </span>
-                              </div>
-                            </>
-                          )}
-                          {invoice.gst_mode === 'igst' && (
-                            <div className="a4-total-row">
-                              <span>IGST</span>
-                              <span className="mono">
-                                {formatCurrency(invoice.igst_total, currency)}
-                              </span>
-                            </div>
-                          )}
-                          <div className="a4-total-row a4-grand-total">
-                            <span>Grand Total</span>
-                            <span className="mono">
-                              {formatCurrency(invoice.grand_total, currency)}
-                            </span>
-                          </div>
-                          {invoice.amount_paid > 0 && (
-                            <>
-                              <div className="a4-total-row">
-                                <span>Amount Paid</span>
-                                <span className="mono">
-                                  {formatCurrency(invoice.amount_paid, currency)}
-                                </span>
-                              </div>
-                              <div className="a4-total-row" style={{ fontWeight: 700 }}>
-                                <span>Balance Due</span>
-                                <span className="mono">{formatCurrency(remaining, currency)}</span>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </section>
-
-                    <section className="a4-signature-section">
-                      <div className="a4-signature-banner">
-                        METALLURGICAL &amp; CORROSION CONSULTANT
-                      </div>
-                      <div className="a4-signature-cols">
-                        <div className="a4-sig-col a4-sig-left">
-                          <div className="a4-sig-bottom-label">
-                            Receiver&apos;s Seal &amp; Signature
-                          </div>
-                        </div>
-                        <div className="a4-sig-col a4-sig-right">
-                          <div className="a4-signature-for">For {invoice.seller_name}</div>
-                          <div className="a4-sig-bottom-label">Authorised Signatory</div>
-                        </div>
-                      </div>
-                    </section>
+            {/* 7. Editable Company Subtitle Banner + Two-Column Signature Area */}
+            <section className="a4-signature-section">
+              {businessSubtitle && (
+                <div className="a4-signature-banner">{businessSubtitle}</div>
+              )}
+              <div className="a4-signature-cols">
+                <div className="a4-sig-col a4-sig-left">
+                  <div className="a4-sig-bottom-label">
+                    Receiver&apos;s Seal &amp; Signature
                   </div>
                 </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                <div className="a4-sig-col a4-sig-right">
+                  <div className="a4-signature-for">For {invoice.seller_name}</div>
+                  <div className="a4-sig-bottom-label">Authorised Signatory</div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
       </article>
 
       <div className="settings-grid no-print" style={{ marginTop: 20 }}>

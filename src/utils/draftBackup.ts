@@ -9,6 +9,10 @@ export interface LocalDraftBackup {
   dueDate: string;
   ewayBillNumber: string;
   vehicleNumber: string;
+  poNumber?: string;
+  poDate?: string;
+  dispatchedThrough?: string;
+  destination?: string;
   placeOfSupply: string;
   gstMode: GstMode;
   shipToName: string;

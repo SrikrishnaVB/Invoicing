@@ -20,6 +20,7 @@ export function SettingsPage() {
   const [contactPhone, setContactPhone] = useState(company?.contact_phone ?? '');
   const [gstin, setGstin] = useState(company?.gstin ?? '');
   const [msmeNumber, setMsmeNumber] = useState(company?.msme_number ?? '');
+  const [businessSubtitle, setBusinessSubtitle] = useState(company?.business_subtitle ?? '');
   const [qrCodeUrl, setQrCodeUrl] = useState(company?.qr_code_url ?? '');
   const [invoicePrefix, setInvoicePrefix] = useState(company?.invoice_prefix ?? 'INV-');
   const [invoicePadding, setInvoicePadding] = useState(company?.invoice_padding ?? 3);
@@ -155,6 +156,7 @@ export function SettingsPage() {
     setContactPhone(company.contact_phone);
     setGstin(company.gstin ?? '');
     setMsmeNumber(company.msme_number ?? '');
+    setBusinessSubtitle(company.business_subtitle ?? '');
     setQrCodeUrl(company.qr_code_url ?? '');
     setInvoicePrefix(company.invoice_prefix ?? 'INV-');
     setInvoicePadding(company.invoice_padding ?? 3);
@@ -206,6 +208,7 @@ export function SettingsPage() {
       contactPhone,
       gstin,
       msmeNumber,
+      businessSubtitle,
       qrCodeUrl,
       invoicePrefix,
       invoicePadding,
@@ -354,6 +357,21 @@ export function SettingsPage() {
                     disabled={savingCompany}
                   />
                 </div>
+              </div>
+
+              <div className="form-field">
+                <label htmlFor="settings-business-subtitle">
+                  Business Subtitle / Header Tagline (Optional)
+                </label>
+                <input
+                  id="settings-business-subtitle"
+                  type="text"
+                  maxLength={120}
+                  value={businessSubtitle}
+                  onChange={(e) => setBusinessSubtitle(e.target.value)}
+                  placeholder="e.g. METALLURGICAL & CORROSION CONSULTANT"
+                  disabled={savingCompany}
+                />
               </div>
 
               <div className="form-field">

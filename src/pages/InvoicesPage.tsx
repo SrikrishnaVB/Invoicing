@@ -50,6 +50,7 @@ import { formatCurrency } from '../utils/currency';
 import { formatInvoiceDate } from '../utils/dateFormat';
 import { buildInvoicePdfBlob } from '../utils/invoicePdf';
 import {
+  clearDraftBackup,
   clearOpenEditorSession,
   readDraftBackup,
   readOpenEditorSession,
@@ -231,16 +232,12 @@ export function InvoicesPage() {
         invoices,
         company?.invoice_prefix ?? 'INV-',
         company?.invoice_padding ?? 3,
-        company?.last_issued_invoice_seq ?? 0,
-        company?.last_issued_invoice_number ?? '',
       ),
     [
       remoteNextInvoiceNumber,
       invoices,
       company?.invoice_prefix,
       company?.invoice_padding,
-      company?.last_issued_invoice_seq,
-      company?.last_issued_invoice_number,
     ],
   );
 
@@ -449,6 +446,7 @@ export function InvoicesPage() {
         await deleteWorkDriveFile(invoice.cloud_file_id);
       }
       await permanentlyDeleteInvoice(companyId, invoice.id, isDevBypass);
+      clearDraftBackup(userId, companyId, invoice.id);
       await loadData();
       if (viewMode === 'preview' && activeInvoice?.id === invoice.id) {
         navigateToView('list', null);
@@ -681,6 +679,7 @@ export function InvoicesPage() {
       <>
         <InvoicePreview
           invoice={activeInvoice}
+          companyBusinessSubtitle={company?.business_subtitle}
           pendingUploadProvider={pendingUploadProvider}
           onUploadCloud={handleUploadCloud}
           onBack={() => {

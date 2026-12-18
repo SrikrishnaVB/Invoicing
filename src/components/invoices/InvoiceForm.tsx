@@ -190,22 +190,24 @@ export function InvoiceForm({
     restoredBackup?.customerId ?? initialInvoice?.customer_id ?? '',
   );
   const [invoiceNumber, setInvoiceNumber] = useState(
-    restoredBackup?.invoiceNumber ?? initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
+    initialInvoice?.invoice_number ?? suggestedInvoiceNumber,
   );
   const prevSuggestedNumberRef = useRef(suggestedInvoiceNumber);
 
   useEffect(() => {
-    if (
-      !initialInvoice &&
-      !restoredBackup &&
-      prevSuggestedNumberRef.current !== suggestedInvoiceNumber
-    ) {
+    if (!initialInvoice && prevSuggestedNumberRef.current !== suggestedInvoiceNumber) {
       setInvoiceNumber((curr) =>
         curr === prevSuggestedNumberRef.current ? suggestedInvoiceNumber : curr,
       );
       prevSuggestedNumberRef.current = suggestedInvoiceNumber;
     }
-  }, [initialInvoice, restoredBackup, suggestedInvoiceNumber]);
+  }, [initialInvoice, suggestedInvoiceNumber]);
+
+  useEffect(() => {
+    if (initialInvoice?.invoice_number && !hasUserEditedRef.current) {
+      setInvoiceNumber(initialInvoice.invoice_number);
+    }
+  }, [initialInvoice?.id, initialInvoice?.invoice_number]);
   const [invoiceDate, setInvoiceDate] = useState(
     restoredBackup?.invoiceDate ?? initialInvoice?.invoice_date ?? todayIso(),
   );
@@ -220,6 +222,18 @@ export function InvoiceForm({
   );
   const [vehicleNumber, setVehicleNumber] = useState(
     restoredBackup?.vehicleNumber ?? initialInvoice?.vehicle_number ?? '',
+  );
+  const [poNumber, setPoNumber] = useState(
+    restoredBackup?.poNumber ?? initialInvoice?.po_number ?? '',
+  );
+  const [poDate, setPoDate] = useState(
+    restoredBackup?.poDate ?? initialInvoice?.po_date ?? '',
+  );
+  const [dispatchedThrough, setDispatchedThrough] = useState(
+    restoredBackup?.dispatchedThrough ?? initialInvoice?.dispatched_through ?? '',
+  );
+  const [destination, setDestination] = useState(
+    restoredBackup?.destination ?? initialInvoice?.destination ?? '',
   );
   const [placeOfSupply, setPlaceOfSupply] = useState(
     restoredBackup?.placeOfSupply ?? initialInvoice?.place_of_supply ?? '',
@@ -311,6 +325,10 @@ export function InvoiceForm({
     dueDate: string;
     ewayBillNumber: string;
     vehicleNumber: string;
+    poNumber: string;
+    poDate: string;
+    dispatchedThrough: string;
+    destination: string;
     placeOfSupply: string;
     gstMode: GstMode;
     shipToName: string;
@@ -328,6 +346,10 @@ export function InvoiceForm({
       dueDate: string;
       ewayBillNumber: string;
       vehicleNumber: string;
+      poNumber?: string;
+      poDate?: string;
+      dispatchedThrough?: string;
+      destination?: string;
       placeOfSupply: string;
       gstMode: GstMode;
       shipToName: string;
@@ -342,6 +364,10 @@ export function InvoiceForm({
       dueDate: s.dueDate,
       ewayBillNumber: s.ewayBillNumber.trim(),
       vehicleNumber: s.vehicleNumber.trim().toUpperCase(),
+      poNumber: (s.poNumber ?? '').trim(),
+      poDate: (s.poDate ?? '').trim(),
+      dispatchedThrough: (s.dispatchedThrough ?? '').trim(),
+      destination: (s.destination ?? '').trim(),
       placeOfSupply: s.placeOfSupply.trim(),
       gstMode: s.gstMode,
       shipToName: s.shipToName.trim(),
@@ -375,6 +401,10 @@ export function InvoiceForm({
       dueDate: initialInvoice?.due_date ?? todayIso(),
       ewayBillNumber: initialInvoice?.eway_bill_number ?? '',
       vehicleNumber: initialInvoice?.vehicle_number ?? '',
+      poNumber: initialInvoice?.po_number ?? '',
+      poDate: initialInvoice?.po_date ?? '',
+      dispatchedThrough: initialInvoice?.dispatched_through ?? '',
+      destination: initialInvoice?.destination ?? '',
       placeOfSupply: initialInvoice?.place_of_supply ?? '',
       gstMode: initialInvoice?.gst_mode ?? 'cgst_sgst',
       shipToName: initialInvoice?.ship_to_name ?? '',
@@ -455,6 +485,10 @@ export function InvoiceForm({
     dueDate,
     ewayBillNumber,
     vehicleNumber,
+    poNumber,
+    poDate,
+    dispatchedThrough,
+    destination,
     placeOfSupply,
     gstMode,
     shipToName,
@@ -471,6 +505,10 @@ export function InvoiceForm({
     dueDate,
     ewayBillNumber,
     vehicleNumber,
+    poNumber,
+    poDate,
+    dispatchedThrough,
+    destination,
     placeOfSupply,
     gstMode,
     shipToName,
@@ -493,6 +531,10 @@ export function InvoiceForm({
         dueDate: snap.dueDate,
         ewayBillNumber: snap.ewayBillNumber,
         vehicleNumber: snap.vehicleNumber,
+        poNumber: snap.poNumber,
+        poDate: snap.poDate,
+        dispatchedThrough: snap.dispatchedThrough,
+        destination: snap.destination,
         placeOfSupply: snap.placeOfSupply,
         gstMode: snap.gstMode,
         shipToName: snap.shipToName,
@@ -546,6 +588,10 @@ export function InvoiceForm({
         dueDate: snap.dueDate,
         ewayBillNumber: snap.ewayBillNumber,
         vehicleNumber: snap.vehicleNumber,
+        poNumber: snap.poNumber,
+        poDate: snap.poDate,
+        dispatchedThrough: snap.dispatchedThrough,
+        destination: snap.destination,
         placeOfSupply: snap.placeOfSupply,
         currencyCode: defaultCurrency,
         gstMode: snap.gstMode,
@@ -558,6 +604,9 @@ export function InvoiceForm({
       try {
         const saved = await onAutosaveDraft(savedDraftIdRef.current, input, snap.selectedCustomer);
         savedDraftIdRef.current = saved.id;
+        if (saved.invoice_number && saved.invoice_number !== snap.invoiceNumber) {
+          setInvoiceNumber(saved.invoice_number);
+        }
         hasUserEditedRef.current = false;
         clearDraftBackup(userId, company.id, draftKey);
         if (saved.id !== draftKey) {
@@ -640,6 +689,10 @@ export function InvoiceForm({
     dueDate,
     ewayBillNumber,
     vehicleNumber,
+    poNumber,
+    poDate,
+    dispatchedThrough,
+    destination,
     placeOfSupply,
     gstMode,
     shipToName,
@@ -829,6 +882,10 @@ export function InvoiceForm({
           dueDate,
           ewayBillNumber,
           vehicleNumber,
+          poNumber,
+          poDate,
+          dispatchedThrough,
+          destination,
           placeOfSupply,
           currencyCode: defaultCurrency,
           gstMode,
@@ -1098,6 +1155,55 @@ export function InvoiceForm({
                 <option value="igst">IGST (Single integrated GST)</option>
                 <option value="none">No GST (0%)</option>
               </select>
+            </div>
+          </div>
+
+          <div className="form-grid-4">
+            <div className="form-field">
+              <label htmlFor="inv-po-number">P.O. Number (Optional)</label>
+              <input
+                id="inv-po-number"
+                type="text"
+                value={poNumber}
+                onChange={(e) => setPoNumber(e.target.value)}
+                placeholder="Purchase Order #"
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="inv-po-date">P.O. Date (Optional)</label>
+              <input
+                id="inv-po-date"
+                type="date"
+                value={poDate}
+                onChange={(e) => setPoDate(e.target.value)}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="inv-dispatched-through">Dispatched Through (Optional)</label>
+              <input
+                id="inv-dispatched-through"
+                type="text"
+                value={dispatchedThrough}
+                onChange={(e) => setDispatchedThrough(e.target.value)}
+                placeholder="e.g. By Road / Courier"
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="inv-destination">Destination (Optional)</label>
+              <input
+                id="inv-destination"
+                type="text"
+                value={destination}
+                onChange={(e) => setDestination(e.target.value)}
+                placeholder="Delivery destination"
+                disabled={submitting}
+              />
             </div>
           </div>
 

@@ -14,7 +14,6 @@ import { formatCurrency } from '../utils/currency';
 import { formatInvoiceDate } from '../utils/dateFormat';
 import {
   calculateInvoiceTotals,
-  formatSequentialInvoiceNumber,
   getEffectiveInvoiceStatus,
   getNextInvoiceNumber,
   getRemainingBalance,
@@ -62,46 +61,25 @@ function resolveDevIssuedNumber(
   requestedNumber: string,
   excludeInvoiceId?: string,
 ): string {
-  const seqState = readDevSeqState(company.id);
   const trimmed = requestedNumber.trim();
-  const parsed = parseInvoiceNumberParts(trimmed);
+  const others = existing.filter((inv) => inv.id !== excludeInvoiceId);
   const hasConflict =
     !trimmed ||
-    existing.some(
+    others.some(
       (inv) =>
-        inv.id !== excludeInvoiceId &&
         (inv.status !== 'cancelled' || Boolean(inv.was_issued)) &&
         inv.invoice_number.trim().toUpperCase() === trimmed.toUpperCase(),
     );
 
-  if (!hasConflict && (!parsed || parsed.seq > seqState.lastIssuedSeq)) {
+  if (!hasConflict) {
     return trimmed;
   }
 
-  let candidateSeq = seqState.lastIssuedSeq + 1;
-  let candidate = formatSequentialInvoiceNumber(
-    seqState.lastIssuedNumber,
-    company.invoice_prefix,
-    company.invoice_padding,
-    candidateSeq,
+  return getNextInvoiceNumber(
+    others,
+    company.invoice_prefix ?? 'INV-',
+    company.invoice_padding ?? 3,
   );
-  while (
-    existing.some(
-      (inv) =>
-        inv.id !== excludeInvoiceId &&
-        (inv.status !== 'cancelled' || Boolean(inv.was_issued)) &&
-        inv.invoice_number.trim().toUpperCase() === candidate.trim().toUpperCase(),
-    )
-  ) {
-    candidateSeq += 1;
-    candidate = formatSequentialInvoiceNumber(
-      seqState.lastIssuedNumber,
-      company.invoice_prefix,
-      company.invoice_padding,
-      candidateSeq,
-    );
-  }
-  return candidate;
 }
 
 function readDevInvoices(): Invoice[] {
@@ -203,6 +181,10 @@ function buildInvoiceRecordPayload(
       due_date: input.dueDate,
       eway_bill_number: input.ewayBillNumber.trim(),
       vehicle_number: input.vehicleNumber.trim().toUpperCase(),
+      po_number: (input.poNumber ?? '').trim(),
+      po_date: (input.poDate ?? '').trim(),
+      dispatched_through: (input.dispatchedThrough ?? '').trim(),
+      destination: (input.destination ?? '').trim(),
       place_of_supply: input.placeOfSupply.trim(),
       currency_code: (input.currencyCode || company.default_currency || 'INR')
         .trim()
@@ -212,6 +194,7 @@ function buildInvoiceRecordPayload(
       seller_address: company.address,
       seller_gstin: (company.gstin ?? '').trim().toUpperCase(),
       seller_msme_number: (company.msme_number ?? '').trim().toUpperCase(),
+      seller_business_subtitle: (company.business_subtitle ?? '').trim(),
       seller_qr_code_url: (company.qr_code_url ?? '').trim(),
       seller_contact: buildSellerContact(company),
       seller_payment_instructions: company.payment_instructions,
@@ -395,13 +378,10 @@ export async function fetchNextInvoiceNumber(
   isDevBypass: boolean,
 ): Promise<string> {
   if (isDevBypass) {
-    const seqState = readDevSeqState(company.id);
     return getNextInvoiceNumber(
       invoices,
       company.invoice_prefix ?? 'INV-',
       company.invoice_padding ?? 3,
-      Math.max(company.last_issued_invoice_seq ?? 0, seqState.lastIssuedSeq),
-      seqState.lastIssuedNumber || company.last_issued_invoice_number || '',
     );
   }
 
@@ -411,8 +391,6 @@ export async function fetchNextInvoiceNumber(
       invoices,
       company.invoice_prefix ?? 'INV-',
       company.invoice_padding ?? 3,
-      company.last_issued_invoice_seq ?? 0,
-      company.last_issued_invoice_number ?? '',
     );
   }
 
@@ -425,8 +403,6 @@ export async function fetchNextInvoiceNumber(
       invoices,
       company.invoice_prefix ?? 'INV-',
       company.invoice_padding ?? 3,
-      company.last_issued_invoice_seq ?? 0,
-      company.last_issued_invoice_number ?? '',
     );
   }
 

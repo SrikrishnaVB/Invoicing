@@ -11,6 +11,7 @@ export interface CompanyProfile {
   contact_phone: string;
   gstin?: string;
   msme_number?: string;
+  business_subtitle?: string;
   qr_code_url?: string;
   invoice_prefix?: string;
   invoice_padding?: number;
@@ -30,6 +31,7 @@ export interface CompanyFormInput {
   contactPhone: string;
   gstin?: string;
   msmeNumber?: string;
+  businessSubtitle?: string;
   qrCodeUrl?: string;
   invoicePrefix?: string;
   invoicePadding?: number;
@@ -146,6 +148,10 @@ export interface Invoice {
   due_date: string;
   eway_bill_number: string;
   vehicle_number: string;
+  po_number?: string;
+  po_date?: string;
+  dispatched_through?: string;
+  destination?: string;
   place_of_supply: string;
   currency_code: string;
   gst_mode: GstMode;
@@ -153,6 +159,7 @@ export interface Invoice {
   seller_address: string;
   seller_gstin: string;
   seller_msme_number?: string;
+  seller_business_subtitle?: string;
   seller_qr_code_url?: string;
   seller_contact: string;
   seller_payment_instructions: string;
@@ -204,6 +211,10 @@ export interface InvoiceFormInput {
   dueDate: string;
   ewayBillNumber: string;
   vehicleNumber: string;
+  poNumber?: string;
+  poDate?: string;
+  dispatchedThrough?: string;
+  destination?: string;
   placeOfSupply: string;
   currencyCode: string;
   gstMode: GstMode;
