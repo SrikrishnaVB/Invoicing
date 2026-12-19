@@ -2731,8 +2731,23 @@ button {
     min-height: 295mm !important;
   }
 
-  .a4-outer-frame {
-    min-height: 266mm !important;
+  .a4-ref-sheet .a4-outer-frame {
+    min-height: 274mm !important;
+  }
+
+  .a4-ref-sheet .a4-ref-items-wrap {
+    flex: 1 1 auto !important;
+  }
+
+  .a4-ref-sheet .a4-items-spacer {
+    display: table !important;
+    flex: 1 1 0 !important;
+    min-height: 24mm !important;
+  }
+
+  .a4-ref-sheet .a4-items-spacer tbody,
+  .a4-ref-sheet .a4-items-spacer tr {
+    height: 100% !important;
   }
 }
 
