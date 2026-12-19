@@ -2436,21 +2436,20 @@ button {
 }
 
 .a4-outer-frame {
-  border: 1px solid #000000;
+  border: 2px solid #000000;
   display: flex;
   flex-direction: column;
-  min-height: 258mm;
 }
 
 .a4-ref-header-grid {
   display: grid;
-  grid-template-columns: 1.08fr 0.92fr;
-  border-bottom: 1px solid #000000;
+  grid-template-columns: 1.05fr 0.95fr;
+  border-bottom: 1.5px solid #000000;
 }
 
 .a4-ref-seller-col {
   padding: 8px 10px;
-  border-right: 1px solid #000000;
+  border-right: 1.5px solid #000000;
 }
 
 .a4-ref-seller-col .a4-company-name {
@@ -2473,8 +2472,8 @@ button {
 
 .a4-ref-meta-cell {
   padding: 4px 8px;
-  border-right: 1px solid #000000;
-  border-bottom: 1px solid #000000;
+  border-right: 1.5px solid #000000;
+  border-bottom: 1.5px solid #000000;
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -2505,7 +2504,7 @@ button {
 .a4-ref-sheet .a4-address-grid {
   border-left: none;
   border-right: none;
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
 }
 
 .a4-ref-sheet .a4-address-box {
@@ -2513,7 +2512,7 @@ button {
 }
 
 .a4-ref-sheet .a4-address-box + .a4-address-box {
-  border-left: 1px solid #000000;
+  border-left: 1.5px solid #000000;
 }
 
 .a4-ref-sheet .a4-box-heading {
@@ -2531,10 +2530,9 @@ button {
 
 .a4-ref-items-wrap {
   border: none;
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
 }
 
 .a4-ref-items-table {
@@ -2546,16 +2544,16 @@ button {
 .a4-ref-items-table th {
   background: #f8fafc;
   color: #000000;
-  border-bottom: 1px solid #000000;
-  border-right: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
+  border-right: 1.5px solid #000000;
   padding: 5px 6px;
   font-size: 10.5px;
   font-weight: 700;
 }
 
 .a4-ref-items-table td {
-  border-bottom: 1px solid #000000;
-  border-right: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
+  border-right: 1.5px solid #000000;
   padding: 5px 6px;
   color: #000000;
 }
@@ -2571,7 +2569,7 @@ button {
 }
 
 .a4-items-totals-rows td {
-  border-top: 1px solid #000000;
+  border-top: 1.5px solid #000000;
   border-bottom: none;
   padding: 4px 6px;
   font-size: 11px;
@@ -2587,7 +2585,7 @@ button {
 }
 
 .a4-grand-total-row td {
-  border-top: 1px solid #000000;
+  border-top: 1.5px solid #000000;
   font-size: 12px;
   font-weight: 800;
   background: #f8fafc;
@@ -2595,7 +2593,7 @@ button {
 
 .a4-words-strip {
   padding: 5px 10px;
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
   font-size: 11px;
   color: #000000;
 }
@@ -2608,13 +2606,13 @@ button {
   width: 100%;
   border-collapse: collapse;
   font-size: 10.5px;
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
 }
 
 .a4-tax-summary-table th,
 .a4-tax-summary-table td {
-  border-right: 1px solid #000000;
-  border-bottom: 1px solid #000000;
+  border-right: 1.5px solid #000000;
+  border-bottom: 1.5px solid #000000;
   padding: 4px 6px;
   color: #000000;
 }
@@ -2650,12 +2648,12 @@ button {
 .a4-ref-footer-details {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
 }
 
 .a4-ref-terms-col {
   padding: 6px 10px;
-  border-right: 1px solid #000000;
+  border-right: 1.5px solid #000000;
 }
 
 .a4-ref-bank-col {
@@ -2667,7 +2665,7 @@ button {
 }
 
 .a4-ref-sheet .a4-signature-banner {
-  border-bottom: 1px solid #000000;
+  border-bottom: 1.5px solid #000000;
   color: #000000;
   padding: 4px 8px;
 }
@@ -2678,7 +2676,7 @@ button {
 }
 
 .a4-ref-sheet .a4-sig-col + .a4-sig-col {
-  border-left: 1px solid #000000;
+  border-left: 1.5px solid #000000;
 }
 
 .a4-ref-sheet .a4-sig-bottom-label {

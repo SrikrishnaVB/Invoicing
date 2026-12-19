@@ -10,6 +10,9 @@ const MARGIN_MM = 10;
 const CONTENT_WIDTH_MM = PAGE_WIDTH_MM - MARGIN_MM * 2; // 190mm
 const MAX_Y_MM = PAGE_HEIGHT_MM - MARGIN_MM; // 287mm
 
+const OUTER_BORDER_MM = 0.7;
+const INNER_BORDER_MM = 0.45;
+
 function round2(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 }
@@ -31,9 +34,14 @@ function formatPdfCurrency(amount: number, currencyCode = 'INR'): string {
   return sanitizePdfText(formatCurrency(amount, currencyCode));
 }
 
-function setThinBlackStroke(pdf: jsPDF): void {
+function setOuterBlackStroke(pdf: jsPDF): void {
   pdf.setDrawColor(0, 0, 0);
-  pdf.setLineWidth(0.25);
+  pdf.setLineWidth(OUTER_BORDER_MM);
+}
+
+function setInnerBlackStroke(pdf: jsPDF): void {
+  pdf.setDrawColor(0, 0, 0);
+  pdf.setLineWidth(INNER_BORDER_MM);
 }
 
 function extractInvoiceSequenceNumber(invoiceNumber: string): string {
@@ -144,7 +152,8 @@ function buildTaxSummaryRows(invoice: Invoice) {
 
 /**
  * Builds an A4 portrait vector jsPDF document directly from saved invoice data
- * using jsPDF + jsPDF-AutoTable with crisp black borders and aligned columns.
+ * using jsPDF + jsPDF-AutoTable with thick black borders, wrapped text, and
+ * aligned columns.
  */
 export async function buildInvoicePdf(
   invoice: Invoice,
@@ -162,29 +171,29 @@ export async function buildInvoicePdf(
     0,
     round2((Number(invoice.grand_total) || 0) - (Number(invoice.amount_paid) || 0)),
   );
-  const businessSubtitle = (
-    invoice.seller_business_subtitle ||
-    companyBusinessSubtitle ||
-    ''
+  const businessSubtitle = sanitizePdfText(
+    invoice.seller_business_subtitle || companyBusinessSubtitle || '',
   ).trim();
 
-  setThinBlackStroke(pdf);
   pdf.setTextColor(0, 0, 0);
 
   // 1. Centered "TAX INVOICE" Heading
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(13);
+  pdf.setFontSize(13.5);
   pdf.text('TAX INVOICE', PAGE_WIDTH_MM / 2, 13.5, { align: 'center' });
 
-  let y = 16.5;
+  const frameTopY = 16.5;
+  let y = frameTopY;
 
   // 2. Header: Company Details (Left) + Metadata Grid (Right)
-  const leftColW = 98;
-  const rightColW = CONTENT_WIDTH_MM - leftColW; // 92mm
-  const metaHalfW = rightColW / 2; // 46mm
+  const leftColW = 96;
+  const rightColW = CONTENT_WIDTH_MM - leftColW; // 94mm
+  const metaHalfW = rightColW / 2; // 47mm
 
   const sellerLines: Array<{ text: string; bold?: boolean; size: number }> = [];
-  sellerLines.push({ text: sanitizePdfText(invoice.seller_name), bold: true, size: 10.5 });
+  for (const part of pdf.splitTextToSize(sanitizePdfText(invoice.seller_name), leftColW - 6) as string[]) {
+    sellerLines.push({ text: part, bold: true, size: 10.5 });
+  }
   if (invoice.seller_address) {
     for (const part of pdf.splitTextToSize(sanitizePdfText(invoice.seller_address), leftColW - 6) as string[]) {
       sellerLines.push({ text: part, size: 8.5 });
@@ -196,10 +205,17 @@ export async function buildInvoicePdf(
     }
   }
   if (invoice.seller_gstin) {
-    sellerLines.push({ text: `GSTIN: ${invoice.seller_gstin}`, bold: true, size: 8.5 });
+    sellerLines.push({
+      text: `GSTIN: ${sanitizePdfText(invoice.seller_gstin)}`,
+      bold: true,
+      size: 8.5,
+    });
   }
   if (invoice.seller_msme_number) {
-    sellerLines.push({ text: `MSME / Udyam: ${invoice.seller_msme_number}`, size: 8.5 });
+    sellerLines.push({
+      text: `MSME / Udyam: ${sanitizePdfText(invoice.seller_msme_number)}`,
+      size: 8.5,
+    });
   }
 
   let sellerTextHeight = 4;
@@ -207,12 +223,49 @@ export async function buildInvoicePdf(
     sellerTextHeight += item.size * 0.352778 * 1.35;
   }
 
-  const metaRowH = 9.2;
-  const metaTotalH = metaRowH * 4; // 36.8mm
-  const headerH = Math.max(metaTotalH, sellerTextHeight + 3);
+  // Wrap metadata values cleanly so nothing is ever clipped
+  const metaRowsSpec: Array<[string, string, string, string]> = [
+    [
+      'Invoice Number',
+      sanitizePdfText(invoice.invoice_number),
+      'Invoice Date',
+      formatInvoiceDate(invoice.invoice_date),
+    ],
+    [
+      'P.O. Number',
+      sanitizePdfText(invoice.po_number?.trim() || ''),
+      'P.O. Date',
+      invoice.po_date?.trim() ? formatInvoiceDate(invoice.po_date) : '',
+    ],
+    [
+      'Dispatched Through',
+      sanitizePdfText(invoice.dispatched_through?.trim() || ''),
+      'Destination',
+      sanitizePdfText(invoice.destination?.trim() || ''),
+    ],
+    [
+      'E-Way Bill Number',
+      sanitizePdfText(invoice.eway_bill_number?.trim() || ''),
+      'Vehicle Number',
+      sanitizePdfText(invoice.vehicle_number?.trim() || ''),
+    ],
+  ];
 
-  // Draw Header Outer Box & Divider
-  setThinBlackStroke(pdf);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(8.2);
+  const metaWrappedRows = metaRowsSpec.map(([l1, v1, l2, v2]) => {
+    const v1Lines = v1 ? (pdf.splitTextToSize(v1, metaHalfW - 4.5) as string[]) : [''];
+    const v2Lines = v2 ? (pdf.splitTextToSize(v2, metaHalfW - 4.5) as string[]) : [''];
+    const rowH = Math.max(9.2, 5.2 + Math.max(v1Lines.length, v2Lines.length) * 3.8);
+    return { l1, v1Lines, l2, v2Lines, rowH };
+  });
+
+  const metaTotalH = metaWrappedRows.reduce((acc, r) => acc + r.rowH, 0);
+  const headerH = Math.max(metaTotalH, sellerTextHeight + 3);
+  const extraPerMetaRow = (headerH - metaTotalH) / 4;
+
+  // Draw Header Inner Box & Divider
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, headerH);
   pdf.line(MARGIN_MM + leftColW, y, MARGIN_MM + leftColW, y + headerH);
 
@@ -226,81 +279,90 @@ export async function buildInvoicePdf(
   }
 
   // Render Right 2x4 Metadata Grid
-  const metaRows: Array<[string, string, string, string]> = [
-    ['Invoice No.', invoice.invoice_number || '', 'Dated', formatInvoiceDate(invoice.invoice_date)],
-    [
-      'P.O. No.',
-      invoice.po_number?.trim() || '',
-      'P.O. Date',
-      invoice.po_date?.trim() ? formatInvoiceDate(invoice.po_date) : '',
-    ],
-    [
-      'Dispatched Through',
-      invoice.dispatched_through?.trim() || '',
-      'Destination',
-      invoice.destination?.trim() || '',
-    ],
-    [
-      'E-Way Bill No.',
-      invoice.eway_bill_number?.trim() || '',
-      'Vehicle No.',
-      invoice.vehicle_number?.trim() || '',
-    ],
-  ];
-
-  const actualMetaRowH = headerH / 4;
   const metaStartX = MARGIN_MM + leftColW;
   pdf.line(metaStartX + metaHalfW, y, metaStartX + metaHalfW, y + headerH);
 
-  for (let r = 0; r < metaRows.length; r++) {
-    const ry = y + r * actualMetaRowH;
+  let ry = y;
+  for (let r = 0; r < metaWrappedRows.length; r++) {
+    const row = metaWrappedRows[r];
+    const rowH = row.rowH + extraPerMetaRow;
     if (r > 0) {
       pdf.line(metaStartX, ry, MARGIN_MM + CONTENT_WIDTH_MM, ry);
     }
-    const [l1, v1, l2, v2] = metaRows[r];
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(7.2);
-    pdf.text(l1, metaStartX + 2.5, ry + 3.4);
-    pdf.text(l2, metaStartX + metaHalfW + 2.5, ry + 3.4);
+    pdf.text(row.l1, metaStartX + 2.2, ry + 3.4);
+    pdf.text(row.l2, metaStartX + metaHalfW + 2.2, ry + 3.4);
 
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8.5);
-    const v1Trim = (pdf.splitTextToSize(v1 || ' ', metaHalfW - 5) as string[])[0] || '';
-    const v2Trim = (pdf.splitTextToSize(v2 || ' ', metaHalfW - 5) as string[])[0] || '';
-    pdf.text(v1Trim, metaStartX + 2.5, ry + 7.4);
-    pdf.text(v2Trim, metaStartX + metaHalfW + 2.5, ry + 7.4);
+    pdf.setFontSize(8.2);
+    drawTextLines(pdf, row.v1Lines, metaStartX + 2.2, ry + 7.2, 8.2, 1.25);
+    drawTextLines(pdf, row.v2Lines, metaStartX + metaHalfW + 2.2, ry + 7.2, 8.2, 1.25);
+    ry += rowH;
   }
 
   y += headerH;
 
-  // 3. BILLED TO & SHIPPED TO (Two Bordered Columns)
+  // 3. BILLED TO & SHIPPED TO (Two Bordered Columns, wrapped onto extra lines)
   const halfW = CONTENT_WIDTH_MM / 2; // 95mm
-  const shipToName = invoice.ship_to_name?.trim() || invoice.buyer_name;
-  const shipToAddress = invoice.ship_to_address?.trim() || invoice.buyer_billing_address;
+  const shipToName = sanitizePdfText(invoice.ship_to_name?.trim() || invoice.buyer_name);
+  const shipToAddress = sanitizePdfText(
+    invoice.ship_to_address?.trim() || invoice.buyer_billing_address,
+  );
+
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(9.2);
+  const billedNameLines = pdf.splitTextToSize(
+    sanitizePdfText(invoice.buyer_name || ''),
+    halfW - 6,
+  ) as string[];
+  const shippedNameLines = pdf.splitTextToSize(shipToName || '', halfW - 6) as string[];
 
   const billedLines: string[] = [];
   if (invoice.buyer_billing_address) {
-    billedLines.push(...(pdf.splitTextToSize(invoice.buyer_billing_address, halfW - 6) as string[]));
+    billedLines.push(
+      ...(pdf.splitTextToSize(sanitizePdfText(invoice.buyer_billing_address), halfW - 6) as string[]),
+    );
   }
-  if (invoice.buyer_contact_person) billedLines.push(`Attn: ${invoice.buyer_contact_person}`);
-  const contactStr = [invoice.buyer_phone, invoice.buyer_email].filter(Boolean).join(' · ');
+  if (invoice.buyer_contact_person) {
+    billedLines.push(
+      ...(pdf.splitTextToSize(`Attn: ${sanitizePdfText(invoice.buyer_contact_person)}`, halfW - 6) as string[]),
+    );
+  }
+  const contactStr = [invoice.buyer_phone, invoice.buyer_email].filter(Boolean).join(' | ');
   if (contactStr) {
-    billedLines.push(...(pdf.splitTextToSize(contactStr, halfW - 6) as string[]));
+    billedLines.push(...(pdf.splitTextToSize(sanitizePdfText(contactStr), halfW - 6) as string[]));
   }
-  if (invoice.buyer_gstin) billedLines.push(`GSTIN: ${invoice.buyer_gstin}`);
+  if (invoice.buyer_gstin) {
+    billedLines.push(`GSTIN: ${sanitizePdfText(invoice.buyer_gstin)}`);
+  }
 
   const shippedLines: string[] = [];
   if (shipToAddress) {
     shippedLines.push(...(pdf.splitTextToSize(shipToAddress, halfW - 6) as string[]));
   }
-  if (invoice.buyer_gstin) shippedLines.push(`GSTIN: ${invoice.buyer_gstin}`);
-  if (invoice.place_of_supply) shippedLines.push(`Place of Supply: ${invoice.place_of_supply}`);
+  if (invoice.buyer_gstin) {
+    shippedLines.push(`GSTIN: ${sanitizePdfText(invoice.buyer_gstin)}`);
+  }
+  if (invoice.place_of_supply) {
+    shippedLines.push(
+      ...(pdf.splitTextToSize(`Place of Supply: ${sanitizePdfText(invoice.place_of_supply)}`, halfW - 6) as string[]),
+    );
+  }
 
-  const billedH = 12 + measureTextBlockHeight(billedLines, 8.2);
-  const shippedH = 12 + measureTextBlockHeight(shippedLines, 8.2);
-  const addrH = Math.max(24, billedH, shippedH);
+  const billedH =
+    7.5 +
+    measureTextBlockHeight(billedNameLines, 9.2, 1.25) +
+    measureTextBlockHeight(billedLines, 8.2, 1.35) +
+    2;
+  const shippedH =
+    7.5 +
+    measureTextBlockHeight(shippedNameLines, 9.2, 1.25) +
+    measureTextBlockHeight(shippedLines, 8.2, 1.35) +
+    2;
+  const addrH = Math.max(22, billedH, shippedH);
 
-  setThinBlackStroke(pdf);
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, addrH);
   pdf.line(MARGIN_MM + halfW, y, MARGIN_MM + halfW, y + addrH);
 
@@ -308,33 +370,32 @@ export async function buildInvoicePdf(
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
   pdf.text('BILLED TO', MARGIN_MM + 3, y + 4.2);
-  pdf.setFontSize(9.5);
-  pdf.text(
-    ((pdf.splitTextToSize(invoice.buyer_name || '', halfW - 6) as string[])[0] || ''),
-    MARGIN_MM + 3,
-    y + 8.5,
-  );
+  pdf.setFontSize(9.2);
+  const billedAfterNameY = drawTextLines(pdf, billedNameLines, MARGIN_MM + 3, y + 8.3, 9.2, 1.25);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8.2);
-  drawTextLines(pdf, billedLines, MARGIN_MM + 3, y + 12.5, 8.2);
+  drawTextLines(pdf, billedLines, MARGIN_MM + 3, billedAfterNameY + 0.5, 8.2, 1.35);
 
   // Right: SHIPPED TO
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
   pdf.text('SHIPPED TO', MARGIN_MM + halfW + 3, y + 4.2);
-  pdf.setFontSize(9.5);
-  pdf.text(
-    ((pdf.splitTextToSize(shipToName || '', halfW - 6) as string[])[0] || ''),
+  pdf.setFontSize(9.2);
+  const shippedAfterNameY = drawTextLines(
+    pdf,
+    shippedNameLines,
     MARGIN_MM + halfW + 3,
-    y + 8.5,
+    y + 8.3,
+    9.2,
+    1.25,
   );
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8.2);
-  drawTextLines(pdf, shippedLines, MARGIN_MM + halfW + 3, y + 12.5, 8.2);
+  drawTextLines(pdf, shippedLines, MARGIN_MM + halfW + 3, shippedAfterNameY + 0.5, 8.2, 1.35);
 
   y += addrH;
 
-  // 4. Items Table (jsPDF-AutoTable)
+  // 4. Items Table (9 Columns: Sl. No., Description, HSN/SAC, GST Rate, Quantity, Rate, Unit, Total Basic, Amount)
   const nonZeroRates = Array.from(
     new Set(
       invoice.items
@@ -348,35 +409,35 @@ export async function buildInvoicePdf(
   const itemBody: RowInput[] = invoice.items.map((item, idx) => {
     const desc =
       item.discount_amount > 0
-        ? `${item.description}\nLess Discount: -${formatPdfCurrency(item.discount_amount, currency)}`
-        : item.description;
+        ? `${sanitizePdfText(item.description)}\nLess Discount: -${formatPdfCurrency(item.discount_amount, currency)}`
+        : sanitizePdfText(item.description);
     return [
       String(idx + 1),
       desc,
-      item.hsn_sac || '',
+      sanitizePdfText(item.hsn_sac || ''),
       invoice.gst_mode === 'none' ? '0%' : `${item.gst_rate}%`,
       String(item.quantity),
       formatPdfCurrency(item.unit_price, currency),
-      item.unit || '',
+      sanitizePdfText(item.unit || ''),
       formatPdfCurrency(item.taxable_amount, currency),
+      formatPdfCurrency(item.line_total, currency),
     ];
   });
 
-  if (invoice.discount_total > 0) {
-    itemBody.push([
-      { content: 'Taxable Value', colSpan: 7, styles: { halign: 'right', fontStyle: 'bold' } },
-      {
-        content: formatPdfCurrency(invoice.taxable_total, currency),
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-    ]);
-  }
+  itemBody.push([
+    { content: 'Total Basic', colSpan: 7, styles: { halign: 'right', fontStyle: 'bold' } },
+    {
+      content: formatPdfCurrency(invoice.taxable_total, currency),
+      styles: { halign: 'right', fontStyle: 'bold' },
+    },
+    { content: '', styles: { halign: 'right' } },
+  ]);
 
   if (invoice.gst_mode === 'cgst_sgst') {
     itemBody.push([
       {
         content: `CGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
-        colSpan: 7,
+        colSpan: 8,
         styles: { halign: 'right', fontStyle: 'bold' },
       },
       {
@@ -387,7 +448,7 @@ export async function buildInvoicePdf(
     itemBody.push([
       {
         content: `SGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
-        colSpan: 7,
+        colSpan: 8,
         styles: { halign: 'right', fontStyle: 'bold' },
       },
       {
@@ -399,7 +460,7 @@ export async function buildInvoicePdf(
     itemBody.push([
       {
         content: `IGST${singleGstRate !== null ? ` (${singleGstRate}%)` : ''}`,
-        colSpan: 7,
+        colSpan: 8,
         styles: { halign: 'right', fontStyle: 'bold' },
       },
       {
@@ -412,7 +473,7 @@ export async function buildInvoicePdf(
   itemBody.push([
     {
       content: 'Total',
-      colSpan: 7,
+      colSpan: 8,
       styles: { halign: 'right', fontStyle: 'bold', fillColor: [248, 250, 252] },
     },
     {
@@ -423,11 +484,11 @@ export async function buildInvoicePdf(
 
   if (invoice.amount_paid > 0) {
     itemBody.push([
-      { content: 'Amount Paid', colSpan: 7, styles: { halign: 'right' } },
+      { content: 'Amount Paid', colSpan: 8, styles: { halign: 'right' } },
       { content: formatPdfCurrency(invoice.amount_paid, currency), styles: { halign: 'right' } },
     ]);
     itemBody.push([
-      { content: 'Balance Due', colSpan: 7, styles: { halign: 'right', fontStyle: 'bold' } },
+      { content: 'Balance Due', colSpan: 8, styles: { halign: 'right', fontStyle: 'bold' } },
       {
         content: formatPdfCurrency(remaining, currency),
         styles: { halign: 'right', fontStyle: 'bold' },
@@ -442,40 +503,50 @@ export async function buildInvoicePdf(
     theme: 'grid',
     styles: {
       font: 'helvetica',
-      fontSize: 8.2,
+      fontSize: 7.8,
       textColor: [0, 0, 0],
       lineColor: [0, 0, 0],
-      lineWidth: 0.25,
-      cellPadding: { top: 2, right: 2, bottom: 2, left: 2 },
+      lineWidth: INNER_BORDER_MM,
+      cellPadding: { top: 2, right: 1.6, bottom: 2, left: 1.6 },
       valign: 'top',
     },
     headStyles: {
       fillColor: [248, 250, 252],
       textColor: [0, 0, 0],
       fontStyle: 'bold',
-      fontSize: 8,
+      fontSize: 7.6,
     },
     head: [
-      ['Sl. No.', 'Description', 'HSN/SAC', 'GST Rate', 'Quantity', 'Rate', 'Per', 'Amount'],
+      [
+        'Sl. No.',
+        'Description',
+        'HSN/SAC',
+        'GST Rate',
+        'Quantity',
+        'Rate',
+        'Unit',
+        'Total Basic',
+        'Amount',
+      ],
     ],
     body: itemBody,
     columnStyles: {
-      0: { cellWidth: 12, halign: 'center' },
-      1: { cellWidth: 59, halign: 'left' },
-      2: { cellWidth: 21, halign: 'left' },
-      3: { cellWidth: 16, halign: 'right' },
-      4: { cellWidth: 17, halign: 'right' },
-      5: { cellWidth: 23, halign: 'right' },
-      6: { cellWidth: 14, halign: 'center' },
-      7: { cellWidth: 28, halign: 'right' },
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 46, halign: 'left' },
+      2: { cellWidth: 18, halign: 'left' },
+      3: { cellWidth: 13, halign: 'right' },
+      4: { cellWidth: 15, halign: 'right' },
+      5: { cellWidth: 21, halign: 'right' },
+      6: { cellWidth: 13, halign: 'center' },
+      7: { cellWidth: 26, halign: 'right' },
+      8: { cellWidth: 28, halign: 'right' },
     },
   });
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + 30;
 
-  // 5. Measure Lower Section (Words + Tax Summary + Tax Words + Terms/Bank + Consultant + Signature)
-  // so we can keep it clean and extend to bottom of page if it fits on the current page.
+  // 5. Lower Section (Amount Words + Tax Summary + Tax Words + Terms/Bank + Consultant + Signature)
   const amountWordsText = amountInWords(invoice.grand_total, currency);
   const amountWordsLines = pdf.splitTextToSize(
     `Amount Chargeable (in words): ${amountWordsText}`,
@@ -511,19 +582,19 @@ export async function buildInvoicePdf(
   const lowerTotalH =
     amountWordsH + estTaxSummaryH + taxWordsH + termsBankH + bannerH + sigH;
 
-  if (y + lowerTotalH > MAX_Y_MM) {
+  const isSinglePage = y + lowerTotalH <= MAX_Y_MM;
+  if (!isSinglePage) {
+    // Draw bold outer border around first page content before breaking
+    setOuterBlackStroke(pdf);
+    pdf.rect(MARGIN_MM, frameTopY, CONTENT_WIDTH_MM, y - frameTopY);
     pdf.addPage('a4', 'portrait');
     y = MARGIN_MM;
-  } else if (y + lowerTotalH < MAX_Y_MM - 4) {
-    // Extend a bordered filler box so the invoice frame reaches cleanly near the bottom of A4
-    const spacerH = MAX_Y_MM - (y + lowerTotalH);
-    setThinBlackStroke(pdf);
-    pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, spacerH);
-    y += spacerH;
   }
 
+  const lowerStartY = y;
+
   // Draw Amount Chargeable (in words)
-  setThinBlackStroke(pdf);
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, amountWordsH);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(8.2);
@@ -632,7 +703,7 @@ export async function buildInvoicePdf(
       fontSize: 7.8,
       textColor: [0, 0, 0],
       lineColor: [0, 0, 0],
-      lineWidth: 0.25,
+      lineWidth: INNER_BORDER_MM,
       cellPadding: { top: 1.5, right: 2, bottom: 1.5, left: 2 },
     },
     headStyles: {
@@ -666,7 +737,7 @@ export async function buildInvoicePdf(
   y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + estTaxSummaryH;
 
   // Draw Tax Amount (in words)
-  setThinBlackStroke(pdf);
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, taxWordsH);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(8.2);
@@ -674,7 +745,7 @@ export async function buildInvoicePdf(
   y += taxWordsH;
 
   // Draw Terms & Notes (Left) and Bank Details (Right)
-  setThinBlackStroke(pdf);
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, termsBankH);
   pdf.line(MARGIN_MM + halfW, y, MARGIN_MM + halfW, y + termsBankH);
 
@@ -696,7 +767,7 @@ export async function buildInvoicePdf(
 
   // Draw Consultant Banner (if present)
   if (businessSubtitle) {
-    setThinBlackStroke(pdf);
+    setInnerBlackStroke(pdf);
     pdf.setFillColor(248, 250, 252);
     pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, bannerH, 'FD');
     pdf.setFont('helvetica', 'bold');
@@ -706,7 +777,7 @@ export async function buildInvoicePdf(
   }
 
   // Draw Two-Column Signature Box
-  setThinBlackStroke(pdf);
+  setInnerBlackStroke(pdf);
   pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, sigH);
   pdf.line(MARGIN_MM + halfW, y, MARGIN_MM + halfW, y + sigH);
 
@@ -714,13 +785,23 @@ export async function buildInvoicePdf(
   pdf.setFontSize(8);
   pdf.text("Receiver's Seal & Signature", MARGIN_MM + 3, y + sigH - 3);
 
-  pdf.text(`For ${invoice.seller_name}`, MARGIN_MM + CONTENT_WIDTH_MM - 3, y + 5, {
-    align: 'right',
-  });
+  pdf.text(
+    `For ${sanitizePdfText(invoice.seller_name)}`,
+    MARGIN_MM + CONTENT_WIDTH_MM - 3,
+    y + 5,
+    { align: 'right' },
+  );
   pdf.setFont('helvetica', 'normal');
   pdf.text('Authorised Signatory', MARGIN_MM + CONTENT_WIDTH_MM - 3, y + sigH - 3, {
     align: 'right',
   });
+
+  y += sigH;
+
+  // Bold Outer Border framing the complete invoice
+  setOuterBlackStroke(pdf);
+  const outerTop = isSinglePage ? frameTopY : lowerStartY;
+  pdf.rect(MARGIN_MM, outerTop, CONTENT_WIDTH_MM, y - outerTop);
 
   return pdf;
 }

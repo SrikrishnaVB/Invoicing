@@ -512,15 +512,15 @@ export function InvoicePreview({
 
             <div className="a4-ref-meta-grid">
               <div className="a4-ref-meta-cell">
-                <span className="a4-ref-label">Invoice No.</span>
+                <span className="a4-ref-label">Invoice Number</span>
                 <span className="a4-ref-val mono">{invoice.invoice_number}</span>
               </div>
               <div className="a4-ref-meta-cell">
-                <span className="a4-ref-label">Dated</span>
+                <span className="a4-ref-label">Invoice Date</span>
                 <span className="a4-ref-val">{formatInvoiceDate(invoice.invoice_date)}</span>
               </div>
               <div className="a4-ref-meta-cell">
-                <span className="a4-ref-label">P.O. No.</span>
+                <span className="a4-ref-label">P.O. Number</span>
                 <span className="a4-ref-val mono">{invoice.po_number?.trim() || '\u00A0'}</span>
               </div>
               <div className="a4-ref-meta-cell">
@@ -540,13 +540,13 @@ export function InvoicePreview({
                 <span className="a4-ref-val">{invoice.destination?.trim() || '\u00A0'}</span>
               </div>
               <div className="a4-ref-meta-cell">
-                <span className="a4-ref-label">E-Way Bill No.</span>
+                <span className="a4-ref-label">E-Way Bill Number</span>
                 <span className="a4-ref-val mono">
                   {invoice.eway_bill_number?.trim() || '\u00A0'}
                 </span>
               </div>
               <div className="a4-ref-meta-cell">
-                <span className="a4-ref-label">Vehicle No.</span>
+                <span className="a4-ref-label">Vehicle Number</span>
                 <span className="a4-ref-val mono">
                   {invoice.vehicle_number?.trim() || '\u00A0'}
                 </span>
@@ -599,20 +599,23 @@ export function InvoicePreview({
             <table className="a4-items-table a4-ref-items-table">
               <thead>
                 <tr>
-                  <th style={{ width: 42 }}>Sl. No.</th>
+                  <th style={{ width: 38 }}>Sl. No.</th>
                   <th>Description</th>
-                  <th style={{ width: 70 }}>HSN/SAC</th>
-                  <th className="text-right" style={{ width: 54 }}>
+                  <th style={{ width: 66 }}>HSN/SAC</th>
+                  <th className="text-right" style={{ width: 50 }}>
                     GST Rate
                   </th>
-                  <th className="text-right" style={{ width: 52 }}>
+                  <th className="text-right" style={{ width: 50 }}>
                     Quantity
                   </th>
-                  <th className="text-right" style={{ width: 80 }}>
+                  <th className="text-right" style={{ width: 76 }}>
                     Rate
                   </th>
-                  <th style={{ width: 46 }}>Per</th>
-                  <th className="text-right" style={{ width: 92 }}>
+                  <th style={{ width: 44 }}>Unit</th>
+                  <th className="text-right" style={{ width: 84 }}>
+                    Total Basic
+                  </th>
+                  <th className="text-right" style={{ width: 88 }}>
                     Amount
                   </th>
                 </tr>
@@ -641,23 +644,22 @@ export function InvoicePreview({
                     <td className="text-right mono">
                       {formatCurrency(item.taxable_amount, currency)}
                     </td>
+                    <td className="text-right mono">
+                      {formatCurrency(item.line_total, currency)}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
 
-            <div className="a4-items-spacer" />
-
             <table className="a4-items-table a4-items-totals-rows">
               <tbody>
-                {invoice.discount_total > 0 && (
-                  <tr>
-                    <td className="text-right a4-sum-label">Taxable Value</td>
-                    <td className="text-right mono a4-sum-val">
-                      {formatCurrency(invoice.taxable_total, currency)}
-                    </td>
-                  </tr>
-                )}
+                <tr>
+                  <td className="text-right a4-sum-label">Total Basic</td>
+                  <td className="text-right mono a4-sum-val">
+                    {formatCurrency(invoice.taxable_total, currency)}
+                  </td>
+                </tr>
                 {invoice.gst_mode === 'cgst_sgst' && (
                   <>
                     <tr>
