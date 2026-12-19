@@ -813,7 +813,26 @@ export async function downloadInvoicePdf(
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
   if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
+  const outerFrame = invoiceElement.querySelector<HTMLElement>('.a4-outer-frame');
+  const itemsWrap = invoiceElement.querySelector<HTMLElement>('.a4-ref-items-wrap');
+  const itemsSpacer = invoiceElement.querySelector<HTMLElement>('.a4-items-spacer');
+  if (!outerFrame || !itemsWrap || !itemsSpacer) {
+    throw new Error('Invoice layout is incomplete and cannot be exported.');
+  }
+  const previousStyles = {
+    outerFrameMinHeight: outerFrame.style.minHeight,
+    itemsWrapFlex: itemsWrap.style.flex,
+    itemsSpacerDisplay: itemsSpacer.style.display,
+    itemsSpacerFlex: itemsSpacer.style.flex,
+    itemsSpacerMinHeight: itemsSpacer.style.minHeight,
+  };
   invoiceElement.classList.add('a4-pdf-export');
+  // Force the actual invoice frame to fill the printable A4 area during capture.
+  outerFrame.style.minHeight = '300mm';
+  itemsWrap.style.flex = '1 1 auto';
+  itemsSpacer.style.display = 'table';
+  itemsSpacer.style.flex = '1 1 0';
+  itemsSpacer.style.minHeight = '24mm';
   try {
     await document.fonts?.ready;
     await new Promise<void>((resolve) =>
@@ -857,6 +876,11 @@ export async function downloadInvoicePdf(
     );
     pdf.save(filename);
   } finally {
+    outerFrame.style.minHeight = previousStyles.outerFrameMinHeight;
+    itemsWrap.style.flex = previousStyles.itemsWrapFlex;
+    itemsSpacer.style.display = previousStyles.itemsSpacerDisplay;
+    itemsSpacer.style.flex = previousStyles.itemsSpacerFlex;
+    itemsSpacer.style.minHeight = previousStyles.itemsSpacerMinHeight;
     invoiceElement.classList.remove('a4-pdf-export');
   }
 }
