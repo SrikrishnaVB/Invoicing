@@ -2564,8 +2564,37 @@ button {
 }
 
 .a4-items-spacer {
+  display: none;
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.a4-items-spacer td {
+  border-right: 1.5px solid #000000;
+}
+
+.a4-items-spacer td:last-child {
+  border-right: none;
+}
+
+.a4-pdf-export .a4-outer-frame {
+  min-height: 266mm;
+}
+
+.a4-pdf-export .a4-ref-items-wrap {
   flex: 1 1 auto;
-  min-height: 24px;
+}
+
+.a4-pdf-export .a4-items-spacer {
+  display: table;
+  flex: 1 1 0;
+  min-height: 24mm;
+}
+
+.a4-pdf-export .a4-items-spacer tbody,
+.a4-pdf-export .a4-items-spacer tr {
+  height: 100%;
 }
 
 .a4-items-totals-rows td {

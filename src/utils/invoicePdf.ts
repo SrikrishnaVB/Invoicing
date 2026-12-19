@@ -813,31 +813,52 @@ export async function downloadInvoicePdf(
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
   if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
-  await document.fonts?.ready;
-  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-  const bounds = invoiceElement.getBoundingClientRect();
-  if (bounds.width < 1 || bounds.height < 1 || invoiceElement.scrollWidth < 1 || invoiceElement.scrollHeight < 1) {
-    throw new Error('Invoice preview has no visible content to export.');
+  invoiceElement.classList.add('a4-pdf-export');
+  try {
+    await document.fonts?.ready;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    const bounds = invoiceElement.getBoundingClientRect();
+    if (
+      bounds.width < 1 ||
+      bounds.height < 1 ||
+      invoiceElement.scrollWidth < 1 ||
+      invoiceElement.scrollHeight < 1
+    ) {
+      throw new Error('Invoice preview has no visible content to export.');
+    }
+    const canvas = await html2canvas(invoiceElement, {
+      backgroundColor: '#ffffff',
+      scale: Math.max(2, window.devicePixelRatio || 1),
+      useCORS: true,
+      logging: false,
+      width: invoiceElement.scrollWidth,
+      height: invoiceElement.scrollHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
+    });
+    if (!canvas.width || !canvas.height) {
+      throw new Error('Invoice preview rendered as an empty image.');
+    }
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    const margin = 5;
+    const availableWidth = 210 - margin * 2;
+    const availableHeight = 297 - margin * 2;
+    const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
+    const imageWidth = canvas.width * ratio;
+    const imageHeight = canvas.height * ratio;
+    pdf.addImage(
+      canvas.toDataURL('image/jpeg', 0.96),
+      'JPEG',
+      (210 - imageWidth) / 2,
+      margin,
+      imageWidth,
+      imageHeight,
+    );
+    pdf.save(filename);
+  } finally {
+    invoiceElement.classList.remove('a4-pdf-export');
   }
-  const canvas = await html2canvas(invoiceElement, {
-    backgroundColor: '#ffffff',
-    scale: Math.max(2, window.devicePixelRatio || 1),
-    useCORS: true,
-    logging: false,
-    width: invoiceElement.scrollWidth,
-    height: invoiceElement.scrollHeight,
-    windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
-  });
-  if (!canvas.width || !canvas.height) throw new Error('Invoice preview rendered as an empty image.');
-  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-  const margin = 5;
-  const availableWidth = 210 - margin * 2;
-  const availableHeight = 297 - margin * 2;
-  const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
-  const imageWidth = canvas.width * ratio;
-  const imageHeight = canvas.height * ratio;
-  pdf.addImage(canvas.toDataURL('image/jpeg', 0.96), 'JPEG', (210 - imageWidth) / 2, margin, imageWidth, imageHeight);
-  pdf.save(filename);
 }
 
 export interface WhatsAppShareResult {

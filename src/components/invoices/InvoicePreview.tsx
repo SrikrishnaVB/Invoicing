@@ -653,6 +653,27 @@ export function InvoicePreview({
               </tbody>
             </table>
 
+            <table className="a4-items-spacer" role="presentation" aria-hidden="true">
+              <colgroup>
+                <col style={{ width: 38 }} />
+                <col />
+                <col style={{ width: 66 }} />
+                <col style={{ width: 50 }} />
+                <col style={{ width: 50 }} />
+                <col style={{ width: 76 }} />
+                <col style={{ width: 44 }} />
+                <col style={{ width: 84 }} />
+                <col style={{ width: 88 }} />
+              </colgroup>
+              <tbody>
+                <tr>
+                  {Array.from({ length: 9 }, (_, idx) => (
+                    <td key={idx} />
+                  ))}
+                </tr>
+              </tbody>
+            </table>
+
             <table className="a4-items-table a4-items-totals-rows">
               <tbody>
                 <tr>
