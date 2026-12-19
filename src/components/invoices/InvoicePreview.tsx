@@ -97,36 +97,34 @@ export function InvoicePreview({
   const currency = invoice.currency_code || 'INR';
 
   const handleDownloadPdf = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf) return;
+    if (downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(sheetRef.current, invoice.invoice_number, invoice.buyer_name);
+      await downloadInvoicePdf(invoice, companyBusinessSubtitle);
     } finally {
       setDownloadingPdf(false);
     }
   };
 
   const handlePrintPdf = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
+    if (downloadingPdf || printingPdf || sharingWhatsApp) return;
     setPrintingPdf(true);
     try {
-      await printInvoicePdf(sheetRef.current);
+      await printInvoicePdf(invoice, companyBusinessSubtitle);
     } finally {
       setPrintingPdf(false);
     }
   };
 
   const handleShareWhatsApp = async () => {
-    if (!sheetRef.current || downloadingPdf || printingPdf || sharingWhatsApp) return;
+    if (downloadingPdf || printingPdf || sharingWhatsApp) return;
     setSharingWhatsApp(true);
     setWhatsAppNotice(null);
     try {
-      const result = await shareInvoicePdfToWhatsApp(sheetRef.current, {
-        invoiceNumber: invoice.invoice_number,
-        buyerName: invoice.buyer_name,
+      const result = await shareInvoicePdfToWhatsApp(invoice, {
         formattedAmount: formatCurrency(invoice.grand_total, currency),
         invoiceDate: formatInvoiceDate(invoice.invoice_date),
-        cloudUrl: invoice.cloud_file_url,
+        companyBusinessSubtitle,
       });
       if (result.mode === 'download-and-wa') {
         setWhatsAppNotice(
@@ -601,19 +599,19 @@ export function InvoicePreview({
             <table className="a4-items-table a4-ref-items-table">
               <thead>
                 <tr>
-                  <th style={{ width: 32 }}>S.No</th>
-                  <th>Description of Goods / Services</th>
+                  <th style={{ width: 42 }}>Sl. No.</th>
+                  <th>Description</th>
                   <th style={{ width: 70 }}>HSN/SAC</th>
                   <th className="text-right" style={{ width: 54 }}>
                     GST Rate
                   </th>
-                  <th className="text-right" style={{ width: 48 }}>
-                    Qty
+                  <th className="text-right" style={{ width: 52 }}>
+                    Quantity
                   </th>
                   <th className="text-right" style={{ width: 80 }}>
                     Rate
                   </th>
-                  <th style={{ width: 46 }}>Unit</th>
+                  <th style={{ width: 46 }}>Per</th>
                   <th className="text-right" style={{ width: 92 }}>
                     Amount
                   </th>

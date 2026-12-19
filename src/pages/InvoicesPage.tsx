@@ -353,9 +353,9 @@ export function InvoicesPage() {
   };
 
   const handleUploadCloud = useCallback(
-    async (sheetEl: HTMLElement, invoice: Invoice, provider: CloudProvider) => {
+    async (_sheetEl: HTMLElement, invoice: Invoice, provider: CloudProvider) => {
       try {
-        const pdfBlob = await buildInvoicePdfBlob(sheetEl);
+        const pdfBlob = await buildInvoicePdfBlob(invoice, company?.business_subtitle);
         const cloudFields = await uploadInvoicePdfToWorkDrive({ invoice, pdfBlob });
         const nextInv: Invoice = { ...invoice, ...cloudFields };
         setActiveInvoice(nextInv);
