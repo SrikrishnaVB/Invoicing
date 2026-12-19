@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type RowInput } from 'jspdf-autotable';
+import html2canvas from 'html2canvas';
 import type { Invoice } from '../types/domain';
 import { amountInWords, formatCurrency } from './currency';
 import { formatInvoiceDate } from './dateFormat';
@@ -44,27 +45,19 @@ function setInnerBlackStroke(pdf: jsPDF): void {
   pdf.setLineWidth(INNER_BORDER_MM);
 }
 
-function extractInvoiceSequenceNumber(invoiceNumber: string): string {
-  const trimmed = (invoiceNumber || '').trim();
-  const matches = trimmed.match(/\d+/g);
-  if (!matches || matches.length === 0) {
-    return trimmed.replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ').replace(/\s+/g, ' ').trim() || '0';
-  }
-  const lastDigits = matches[matches.length - 1];
-  const parsed = Number.parseInt(lastDigits, 10);
-  return Number.isFinite(parsed) ? String(parsed) : lastDigits;
-}
-
 export function buildDownloadedInvoiceFilename(
   invoiceNumber: string,
   companyName: string,
 ): string {
-  const seq = extractInvoiceSequenceNumber(invoiceNumber);
+  const safeNumber = (invoiceNumber || '0')
+    .replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || '0';
   const safeCompany = (companyName || 'Company')
     .replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const baseName = `INV NO ${seq}${safeCompany ? ` ${safeCompany}` : ''}`
+  const baseName = `INV NO ${safeNumber}${safeCompany ? ` ${safeCompany}` : ''}`
     .replace(/[<>:"/\\|?*_\u0000-\u001F]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -816,10 +809,34 @@ export async function buildInvoicePdfBlob(
 
 export async function downloadInvoicePdf(
   invoice: Invoice,
-  companyBusinessSubtitle?: string,
+  invoiceElement: HTMLElement,
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
-  const pdf = await buildInvoicePdf(invoice, companyBusinessSubtitle);
+  if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
+  await document.fonts?.ready;
+  await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  const bounds = invoiceElement.getBoundingClientRect();
+  if (bounds.width < 1 || bounds.height < 1 || invoiceElement.scrollWidth < 1 || invoiceElement.scrollHeight < 1) {
+    throw new Error('Invoice preview has no visible content to export.');
+  }
+  const canvas = await html2canvas(invoiceElement, {
+    backgroundColor: '#ffffff',
+    scale: Math.max(2, window.devicePixelRatio || 1),
+    useCORS: true,
+    logging: false,
+    width: invoiceElement.scrollWidth,
+    height: invoiceElement.scrollHeight,
+    windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
+  });
+  if (!canvas.width || !canvas.height) throw new Error('Invoice preview rendered as an empty image.');
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+  const margin = 5;
+  const availableWidth = 210 - margin * 2;
+  const availableHeight = 297 - margin * 2;
+  const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
+  const imageWidth = canvas.width * ratio;
+  const imageHeight = canvas.height * ratio;
+  pdf.addImage(canvas.toDataURL('image/jpeg', 0.96), 'JPEG', (210 - imageWidth) / 2, margin, imageWidth, imageHeight);
   pdf.save(filename);
 }
 

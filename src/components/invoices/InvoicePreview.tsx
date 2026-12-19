@@ -100,7 +100,8 @@ export function InvoicePreview({
     if (downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(invoice, companyBusinessSubtitle);
+      if (!sheetRef.current) throw new Error('Invoice preview is not available for PDF export.');
+      await downloadInvoicePdf(invoice, sheetRef.current);
     } finally {
       setDownloadingPdf(false);
     }
@@ -857,15 +858,6 @@ export function InvoicePreview({
                   <p className="a4-text-line a4-bank-details">
                     {invoice.seller_payment_instructions}
                   </p>
-                )}
-                {invoice.seller_qr_code_url && (
-                  <div className="a4-qr-inline">
-                    <img
-                      src={invoice.seller_qr_code_url}
-                      alt="Payment QR Code"
-                      className="a4-qr-image"
-                    />
-                  </div>
                 )}
               </div>
             </section>
