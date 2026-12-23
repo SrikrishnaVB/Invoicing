@@ -100,7 +100,8 @@ export function InvoicePreview({
     if (downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      await downloadInvoicePdf(invoice, companyBusinessSubtitle);
+      if (!sheetRef.current) throw new Error('Invoice preview is not available for PDF export.');
+      await downloadInvoicePdf(invoice, sheetRef.current);
     } finally {
       setDownloadingPdf(false);
     }

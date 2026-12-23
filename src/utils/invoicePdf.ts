@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type RowInput } from 'jspdf-autotable';
+import html2canvas from 'html2canvas';
 import type { Invoice } from '../types/domain';
 import { amountInWords, formatCurrency } from './currency';
 import { formatInvoiceDate } from './dateFormat';
@@ -829,11 +830,38 @@ export async function buildInvoicePdfBlob(
 
 export async function downloadInvoicePdf(
   invoice: Invoice,
-  companyBusinessSubtitle?: string,
+  invoiceElement: HTMLElement,
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
-  const pdf = await buildInvoicePdf(invoice, companyBusinessSubtitle);
-  pdf.save(filename);
+  if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
+  invoiceElement.classList.add('a4-pdf-export');
+  try {
+    await document.fonts?.ready;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+    const bounds = invoiceElement.getBoundingClientRect();
+    if (bounds.width < 1 || bounds.height < 1) {
+      throw new Error('Invoice preview has no visible content to export.');
+    }
+    const canvas = await html2canvas(invoiceElement, {
+      backgroundColor: '#ffffff',
+      scale: Math.max(2, window.devicePixelRatio || 1),
+      useCORS: true,
+      logging: false,
+      width: invoiceElement.scrollWidth,
+      height: invoiceElement.scrollHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
+    });
+    if (!canvas.width || !canvas.height) {
+      throw new Error('Invoice preview rendered as an empty image.');
+    }
+    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+    pdf.addImage(canvas.toDataURL('image/jpeg', 0.96), 'JPEG', 0, 0, 210, 297);
+    pdf.save(filename);
+  } finally {
+    invoiceElement.classList.remove('a4-pdf-export');
+  }
 }
 
 export interface WhatsAppShareResult {

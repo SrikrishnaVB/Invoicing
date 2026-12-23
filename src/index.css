@@ -2412,6 +2412,28 @@ button {
   line-height: 1.35;
 }
 
+.a4-pdf-export.a4-ref-sheet {
+  width: 210mm;
+  height: 297mm;
+  min-height: 297mm;
+  padding: 8mm 10mm;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.a4-pdf-export .a4-outer-frame {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.a4-pdf-export .a4-ref-items-wrap {
+  flex: 1 1 auto;
+}
+
 .a4-top-title-bar {
   position: relative;
   display: flex;
