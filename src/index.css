@@ -2675,14 +2675,14 @@ button {
 }
 
 .a4-ref-footer-details {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
+  flex-direction: column;
   border-bottom: 1.5px solid #000000;
 }
 
 .a4-ref-terms-col {
   padding: 6px 10px;
-  border-right: 1.5px solid #000000;
+  border-bottom: 1.5px solid #000000;
 }
 
 .a4-ref-bank-col {

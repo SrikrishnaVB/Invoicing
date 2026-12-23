@@ -558,15 +558,13 @@ export async function buildInvoicePdf(
   const termsText =
     invoice.notes?.trim() ||
     'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.';
-  const termsLines = pdf.splitTextToSize(sanitizePdfText(termsText), halfW - 6) as string[];
+  const termsLines = pdf.splitTextToSize(sanitizePdfText(termsText), CONTENT_WIDTH_MM - 6) as string[];
   const bankLines = invoice.seller_payment_instructions?.trim()
-    ? (pdf.splitTextToSize(sanitizePdfText(invoice.seller_payment_instructions.trim()), halfW - 6) as string[])
+    ? (pdf.splitTextToSize(sanitizePdfText(invoice.seller_payment_instructions.trim()), CONTENT_WIDTH_MM - 6) as string[])
     : [];
-  const termsBankH = Math.max(
-    18,
-    7.5 + measureTextBlockHeight(termsLines, 8),
-    7.5 + measureTextBlockHeight(bankLines, 8),
-  );
+  const termsH = Math.max(12, 7.5 + measureTextBlockHeight(termsLines, 8));
+  const bankH = Math.max(12, 7.5 + measureTextBlockHeight(bankLines, 8));
+  const termsBankH = termsH + bankH;
 
   const bannerH = businessSubtitle ? 6.5 : 0;
   const sigH = 22;
@@ -737,26 +735,26 @@ export async function buildInvoicePdf(
   drawTextLines(pdf, taxWordsLines, MARGIN_MM + 3, y + 4.8, 8.2);
   y += taxWordsH;
 
-  // Draw Terms & Notes (Left) and Bank Details (Right)
+  // Draw Terms & Notes (Top) and Bank Details (Right Under)
   setInnerBlackStroke(pdf);
-  pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, termsBankH);
-  pdf.line(MARGIN_MM + halfW, y, MARGIN_MM + halfW, y + termsBankH);
-
+  pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, termsH);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
   pdf.text('Terms & Notes', MARGIN_MM + 3, y + 4.2);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8);
   drawTextLines(pdf, termsLines, MARGIN_MM + 3, y + 8.2, 8);
+  y += termsH;
 
+  setInnerBlackStroke(pdf);
+  pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, bankH);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.5);
-  pdf.text("Company's Bank Details", MARGIN_MM + halfW + 3, y + 4.2);
+  pdf.text("Company's Bank Details", MARGIN_MM + 3, y + 4.2);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(8);
-  drawTextLines(pdf, bankLines, MARGIN_MM + halfW + 3, y + 8.2, 8);
-
-  y += termsBankH;
+  drawTextLines(pdf, bankLines, MARGIN_MM + 3, y + 8.2, 8);
+  y += bankH;
 
   // Draw Consultant Banner (if present)
   if (businessSubtitle) {
