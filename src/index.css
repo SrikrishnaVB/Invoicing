@@ -2413,25 +2413,45 @@ button {
 }
 
 .a4-pdf-export.a4-ref-sheet {
-  width: 210mm;
-  height: 297mm;
-  min-height: 297mm;
-  padding: 8mm 10mm;
+  width: 794px;
+  max-width: 794px;
+  height: auto;
+  min-height: 0;
+  padding: 12px 14px;
   margin: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  display: block;
+  overflow: visible;
   background: #ffffff;
+  color: #000000;
   box-shadow: none;
 }
 
 .a4-pdf-export .a4-outer-frame {
-  flex: 1 1 auto;
+  flex: none;
   min-height: 0;
 }
 
 .a4-pdf-export .a4-ref-items-wrap {
-  flex: 1 1 auto;
+  flex: none;
+  overflow: visible;
+}
+
+.a4-pdf-export .a4-ref-header-grid {
+  grid-template-columns: 1.05fr 0.95fr;
+}
+
+.a4-pdf-export .a4-ref-seller-col {
+  border-right: 1.5px solid #000000;
+  border-bottom: none;
+}
+
+.a4-pdf-export .a4-address-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.a4-pdf-export .a4-address-box + .a4-address-box {
+  border-left: 1.5px solid #000000;
+  border-top: none;
 }
 
 .a4-top-title-bar {
@@ -2560,6 +2580,7 @@ button {
 .a4-ref-items-table {
   width: 100%;
   border-collapse: collapse;
+  table-layout: fixed;
   font-size: 11px;
 }
 

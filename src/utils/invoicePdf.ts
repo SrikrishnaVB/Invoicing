@@ -833,35 +833,88 @@ export async function downloadInvoicePdf(
   invoiceElement: HTMLElement,
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
-  if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
-  invoiceElement.classList.add('a4-pdf-export');
-  try {
-    await document.fonts?.ready;
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-    const bounds = invoiceElement.getBoundingClientRect();
-    if (bounds.width < 1 || bounds.height < 1) {
-      throw new Error('Invoice preview has no visible content to export.');
-    }
-    const canvas = await html2canvas(invoiceElement, {
-      backgroundColor: '#ffffff',
-      scale: Math.max(2, window.devicePixelRatio || 1),
-      useCORS: true,
-      logging: false,
-      width: invoiceElement.scrollWidth,
-      height: invoiceElement.scrollHeight,
-      windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
-    });
-    if (!canvas.width || !canvas.height) {
-      throw new Error('Invoice preview rendered as an empty image.');
-    }
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-    pdf.addImage(canvas.toDataURL('image/jpeg', 0.96), 'JPEG', 0, 0, 210, 297);
-    pdf.save(filename);
-  } finally {
-    invoiceElement.classList.remove('a4-pdf-export');
+  if (!invoiceElement.isConnected) {
+    throw new Error('Invoice preview is not available for PDF export.');
   }
+
+  await document.fonts?.ready;
+  await new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+
+  const bounds = invoiceElement.getBoundingClientRect();
+  if (bounds.width < 1 || bounds.height < 1) {
+    throw new Error('Invoice preview has no visible content to export.');
+  }
+
+  const targetWidthPx = 794; // A4 width at 96dpi
+
+  const canvas = await html2canvas(invoiceElement, {
+    backgroundColor: '#ffffff',
+    scale: Math.max(2, Math.min(3, window.devicePixelRatio || 2)),
+    useCORS: true,
+    logging: false,
+    scrollX: 0,
+    scrollY: 0,
+    windowWidth: Math.max(1024, targetWidthPx),
+    onclone: (clonedDoc, clonedEl) => {
+      clonedDoc.documentElement.setAttribute('data-theme', 'light');
+      clonedDoc.body.style.background = '#ffffff';
+      clonedDoc.body.style.margin = '0';
+
+      clonedEl.classList.add('a4-pdf-export');
+      clonedEl.style.width = `${targetWidthPx}px`;
+      clonedEl.style.maxWidth = `${targetWidthPx}px`;
+      clonedEl.style.height = 'auto';
+      clonedEl.style.minHeight = '0';
+      clonedEl.style.margin = '0';
+      clonedEl.style.boxShadow = 'none';
+      clonedEl.style.overflow = 'visible';
+      clonedEl.style.background = '#ffffff';
+      clonedEl.style.color = '#000000';
+
+      for (const node of clonedEl.querySelectorAll('.no-print')) {
+        node.remove();
+      }
+
+      // Ensure ancestors in the cloned DOM do not clip or constrain the 794px sheet.
+      let ancestor = clonedEl.parentElement;
+      while (ancestor && ancestor !== clonedDoc.documentElement) {
+        ancestor.style.overflow = 'visible';
+        ancestor.style.maxWidth = 'none';
+        ancestor.style.width = 'auto';
+        ancestor.style.padding = '0';
+        ancestor.style.margin = '0';
+        ancestor.style.background = '#ffffff';
+        ancestor = ancestor.parentElement;
+      }
+    },
+  });
+
+  if (!canvas.width || !canvas.height) {
+    throw new Error('Invoice preview rendered as an empty image.');
+  }
+
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+  const exportMarginMm = 8;
+  const availableWidth = PAGE_WIDTH_MM - exportMarginMm * 2;
+  const availableHeight = PAGE_HEIGHT_MM - exportMarginMm * 2;
+  const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
+  const imageWidth = canvas.width * ratio;
+  const imageHeight = canvas.height * ratio;
+  const offsetX = (PAGE_WIDTH_MM - imageWidth) / 2;
+
+  pdf.addImage(
+    canvas.toDataURL('image/png'),
+    'PNG',
+    offsetX,
+    exportMarginMm,
+    imageWidth,
+    imageHeight,
+    undefined,
+    'FAST',
+  );
+  pdf.save(filename);
 }
 
 export interface WhatsAppShareResult {

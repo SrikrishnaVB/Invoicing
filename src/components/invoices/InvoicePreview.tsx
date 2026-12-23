@@ -63,6 +63,7 @@ export function InvoicePreview({
 }: InvoicePreviewProps) {
   const sheetRef = useRef<HTMLElement | null>(null);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [printingPdf, setPrintingPdf] = useState(false);
   const [sharingWhatsApp, setSharingWhatsApp] = useState(false);
   const [whatsAppNotice, setWhatsAppNotice] = useState<string | null>(null);
@@ -99,9 +100,12 @@ export function InvoicePreview({
   const handleDownloadPdf = async () => {
     if (downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
+    setPdfError(null);
     try {
       if (!sheetRef.current) throw new Error('Invoice preview is not available for PDF export.');
       await downloadInvoicePdf(invoice, sheetRef.current);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to export invoice PDF.');
     } finally {
       setDownloadingPdf(false);
     }
@@ -367,6 +371,29 @@ export function InvoicePreview({
           </button>
         </div>
       </div>
+
+      {pdfError && (
+        <div
+          className="alert-box alert-danger no-print"
+          role="alert"
+          style={{
+            marginBottom: 16,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+          }}
+        >
+          <span>{pdfError}</span>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setPdfError(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {whatsAppNotice && (
         <div
