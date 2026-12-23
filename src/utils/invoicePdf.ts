@@ -1,6 +1,5 @@
 import { jsPDF } from 'jspdf';
 import { autoTable, type RowInput } from 'jspdf-autotable';
-import html2canvas from 'html2canvas';
 import type { Invoice } from '../types/domain';
 import { amountInWords, formatCurrency } from './currency';
 import { formatInvoiceDate } from './dateFormat';
@@ -388,7 +387,7 @@ export async function buildInvoicePdf(
 
   y += addrH;
 
-  // 4. Items Table (9 Columns: Sl. No., Description, HSN/SAC, GST Rate, Quantity, Rate, Unit, Total Basic, Amount)
+  // 4. Items Table (ONLY header and actual item rows; all 9 columns end at last item row)
   const nonZeroRates = Array.from(
     new Set(
       invoice.items
@@ -416,78 +415,6 @@ export async function buildInvoicePdf(
       formatPdfCurrency(item.line_total, currency),
     ];
   });
-
-  itemBody.push([
-    { content: 'Total Basic', colSpan: 7, styles: { halign: 'right', fontStyle: 'bold' } },
-    {
-      content: formatPdfCurrency(invoice.taxable_total, currency),
-      styles: { halign: 'right', fontStyle: 'bold' },
-    },
-    { content: '', styles: { halign: 'right' } },
-  ]);
-
-  if (invoice.gst_mode === 'cgst_sgst') {
-    itemBody.push([
-      {
-        content: `CGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
-        colSpan: 8,
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-      {
-        content: formatPdfCurrency(invoice.cgst_total, currency),
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-    ]);
-    itemBody.push([
-      {
-        content: `SGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
-        colSpan: 8,
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-      {
-        content: formatPdfCurrency(invoice.sgst_total, currency),
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-    ]);
-  } else if (invoice.gst_mode === 'igst') {
-    itemBody.push([
-      {
-        content: `IGST${singleGstRate !== null ? ` (${singleGstRate}%)` : ''}`,
-        colSpan: 8,
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-      {
-        content: formatPdfCurrency(invoice.igst_total, currency),
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-    ]);
-  }
-
-  itemBody.push([
-    {
-      content: 'Total',
-      colSpan: 8,
-      styles: { halign: 'right', fontStyle: 'bold', fillColor: [248, 250, 252] },
-    },
-    {
-      content: formatPdfCurrency(invoice.grand_total, currency),
-      styles: { halign: 'right', fontStyle: 'bold', fillColor: [248, 250, 252] },
-    },
-  ]);
-
-  if (invoice.amount_paid > 0) {
-    itemBody.push([
-      { content: 'Amount Paid', colSpan: 8, styles: { halign: 'right' } },
-      { content: formatPdfCurrency(invoice.amount_paid, currency), styles: { halign: 'right' } },
-    ]);
-    itemBody.push([
-      { content: 'Balance Due', colSpan: 8, styles: { halign: 'right', fontStyle: 'bold' } },
-      {
-        content: formatPdfCurrency(remaining, currency),
-        styles: { halign: 'right', fontStyle: 'bold' },
-      },
-    ]);
-  }
 
   autoTable(pdf, {
     startY: y,
@@ -539,7 +466,78 @@ export async function buildInvoicePdf(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + 30;
 
-  // 5. Lower Section (Amount Words + Tax Summary + Tax Words + Terms/Bank + Consultant + Signature)
+  // 4b. Separate compact Totals Block (no item-column vertical borders extending through it)
+  const totalsBody: RowInput[] = [
+    [
+      { content: 'Total Basic', styles: { halign: 'right', fontStyle: 'bold' } },
+      {
+        content: formatPdfCurrency(invoice.taxable_total, currency),
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+    ],
+  ];
+
+  if (invoice.gst_mode === 'cgst_sgst') {
+    totalsBody.push([
+      {
+        content: `CGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+      {
+        content: formatPdfCurrency(invoice.cgst_total, currency),
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+    ]);
+    totalsBody.push([
+      {
+        content: `SGST${halfSingleRate !== null ? ` (${halfSingleRate}%)` : ''}`,
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+      {
+        content: formatPdfCurrency(invoice.sgst_total, currency),
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+    ]);
+  } else if (invoice.gst_mode === 'igst') {
+    totalsBody.push([
+      {
+        content: `IGST${singleGstRate !== null ? ` (${singleGstRate}%)` : ''}`,
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+      {
+        content: formatPdfCurrency(invoice.igst_total, currency),
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+    ]);
+  }
+
+  totalsBody.push([
+    {
+      content: 'Total',
+      styles: { halign: 'right', fontStyle: 'bold', fontSize: 8.6, fillColor: [248, 250, 252] },
+    },
+    {
+      content: formatPdfCurrency(invoice.grand_total, currency),
+      styles: { halign: 'right', fontStyle: 'bold', fontSize: 8.6, fillColor: [248, 250, 252] },
+    },
+  ]);
+
+  if (invoice.amount_paid > 0) {
+    totalsBody.push([
+      { content: 'Amount Paid', styles: { halign: 'right' } },
+      { content: formatPdfCurrency(invoice.amount_paid, currency), styles: { halign: 'right' } },
+    ]);
+    totalsBody.push([
+      { content: 'Balance Due', styles: { halign: 'right', fontStyle: 'bold' } },
+      {
+        content: formatPdfCurrency(remaining, currency),
+        styles: { halign: 'right', fontStyle: 'bold' },
+      },
+    ]);
+  }
+
+  // 5. Measure Lower Section (Totals + Amount Words + Tax Summary + Tax Words + Terms/Bank + Consultant + Signature)
+  const estTotalsH = totalsBody.length * 6.2;
   const amountWordsText = amountInWords(invoice.grand_total, currency);
   const amountWordsLines = pdf.splitTextToSize(
     `Amount Chargeable (in words): ${amountWordsText}`,
@@ -571,7 +569,7 @@ export async function buildInvoicePdf(
 
   const estTaxSummaryH = 11 + (taxRows.length + 1) * 5.8;
   const lowerTotalH =
-    amountWordsH + estTaxSummaryH + taxWordsH + termsBankH + bannerH + sigH;
+    estTotalsH + amountWordsH + estTaxSummaryH + taxWordsH + termsBankH + bannerH + sigH;
 
   const isSinglePage = y + lowerTotalH <= MAX_Y_MM;
   if (!isSinglePage) {
@@ -583,6 +581,30 @@ export async function buildInvoicePdf(
   }
 
   const lowerStartY = y;
+
+  autoTable(pdf, {
+    startY: y,
+    margin: { left: MARGIN_MM, right: MARGIN_MM, bottom: MARGIN_MM },
+    tableWidth: CONTENT_WIDTH_MM,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.1,
+      textColor: [0, 0, 0],
+      lineColor: [0, 0, 0],
+      lineWidth: INNER_BORDER_MM,
+      cellPadding: { top: 1.7, right: 1.6, bottom: 1.7, left: 1.6 },
+      valign: 'middle',
+    },
+    body: totalsBody,
+    columnStyles: {
+      0: { cellWidth: CONTENT_WIDTH_MM - 28, halign: 'right' },
+      1: { cellWidth: 28, halign: 'right' },
+    },
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + estTotalsH;
 
   // Draw Amount Chargeable (in words)
   setInnerBlackStroke(pdf);
@@ -807,80 +829,11 @@ export async function buildInvoicePdfBlob(
 
 export async function downloadInvoicePdf(
   invoice: Invoice,
-  invoiceElement: HTMLElement,
+  companyBusinessSubtitle?: string,
 ): Promise<void> {
   const filename = buildDownloadedInvoiceFilename(invoice.invoice_number, invoice.buyer_name);
-  if (!invoiceElement.isConnected) throw new Error('Invoice preview is not available for PDF export.');
-  const outerFrame = invoiceElement.querySelector<HTMLElement>('.a4-outer-frame');
-  const itemsWrap = invoiceElement.querySelector<HTMLElement>('.a4-ref-items-wrap');
-  const itemsSpacer = invoiceElement.querySelector<HTMLElement>('.a4-items-spacer');
-  if (!outerFrame || !itemsWrap || !itemsSpacer) {
-    throw new Error('Invoice layout is incomplete and cannot be exported.');
-  }
-  const previousStyles = {
-    outerFrameMinHeight: outerFrame.style.minHeight,
-    itemsWrapFlex: itemsWrap.style.flex,
-    itemsSpacerDisplay: itemsSpacer.style.display,
-    itemsSpacerFlex: itemsSpacer.style.flex,
-    itemsSpacerMinHeight: itemsSpacer.style.minHeight,
-  };
-  invoiceElement.classList.add('a4-pdf-export');
-  // Force the actual invoice frame to fill the printable A4 area during capture.
-  outerFrame.style.minHeight = '300mm';
-  itemsWrap.style.flex = '1 1 auto';
-  itemsSpacer.style.display = 'table';
-  itemsSpacer.style.flex = '1 1 0';
-  itemsSpacer.style.minHeight = '24mm';
-  try {
-    await document.fonts?.ready;
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-    );
-    const bounds = invoiceElement.getBoundingClientRect();
-    if (
-      bounds.width < 1 ||
-      bounds.height < 1 ||
-      invoiceElement.scrollWidth < 1 ||
-      invoiceElement.scrollHeight < 1
-    ) {
-      throw new Error('Invoice preview has no visible content to export.');
-    }
-    const canvas = await html2canvas(invoiceElement, {
-      backgroundColor: '#ffffff',
-      scale: Math.max(2, window.devicePixelRatio || 1),
-      useCORS: true,
-      logging: false,
-      width: invoiceElement.scrollWidth,
-      height: invoiceElement.scrollHeight,
-      windowWidth: Math.max(document.documentElement.clientWidth, invoiceElement.scrollWidth),
-    });
-    if (!canvas.width || !canvas.height) {
-      throw new Error('Invoice preview rendered as an empty image.');
-    }
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
-    const margin = 5;
-    const availableWidth = 210 - margin * 2;
-    const availableHeight = 297 - margin * 2;
-    const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
-    const imageWidth = canvas.width * ratio;
-    const imageHeight = canvas.height * ratio;
-    pdf.addImage(
-      canvas.toDataURL('image/jpeg', 0.96),
-      'JPEG',
-      (210 - imageWidth) / 2,
-      margin,
-      imageWidth,
-      imageHeight,
-    );
-    pdf.save(filename);
-  } finally {
-    outerFrame.style.minHeight = previousStyles.outerFrameMinHeight;
-    itemsWrap.style.flex = previousStyles.itemsWrapFlex;
-    itemsSpacer.style.display = previousStyles.itemsSpacerDisplay;
-    itemsSpacer.style.flex = previousStyles.itemsSpacerFlex;
-    itemsSpacer.style.minHeight = previousStyles.itemsSpacerMinHeight;
-    invoiceElement.classList.remove('a4-pdf-export');
-  }
+  const pdf = await buildInvoicePdf(invoice, companyBusinessSubtitle);
+  pdf.save(filename);
 }
 
 export interface WhatsAppShareResult {

@@ -2563,54 +2563,32 @@ button {
   border-right: none;
 }
 
-.a4-items-spacer {
-  display: none;
+.a4-items-totals-rows {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
 }
 
-.a4-items-spacer td {
-  border-right: 1.5px solid #000000;
-}
-
-.a4-items-spacer td:last-child {
-  border-right: none;
-}
-
-.a4-pdf-export .a4-outer-frame {
-  min-height: 300mm;
-}
-
-.a4-pdf-export .a4-ref-items-wrap {
-  flex: 1 1 auto;
-}
-
-.a4-pdf-export .a4-items-spacer {
-  display: table;
-  flex: 1 1 0;
-  min-height: 24mm;
-}
-
-.a4-pdf-export .a4-items-spacer tbody,
-.a4-pdf-export .a4-items-spacer tr {
-  height: 100%;
-}
-
 .a4-items-totals-rows td {
   border-top: 1.5px solid #000000;
   border-bottom: none;
+  border-right: none;
   padding: 4px 6px;
   font-size: 11px;
 }
 
-.a4-sum-label {
-  font-weight: 600;
+.a4-items-totals-rows tr:first-child td {
+  border-top: none;
 }
 
-.a4-sum-val {
-  width: 110px;
+.a4-items-totals-rows td.a4-sum-val {
+  border-left: 1.5px solid #000000;
+  width: 88px;
   font-weight: 700;
+}
+
+.a4-sum-label {
+  font-weight: 600;
 }
 
 .a4-grand-total-row td {
@@ -2728,29 +2706,5 @@ button {
 @media print {
   .a4-ref-sheet {
     padding: 8mm 10mm !important;
-    min-height: 295mm !important;
   }
-
-  .a4-ref-sheet .a4-outer-frame {
-    min-height: 274mm !important;
-  }
-
-  .a4-ref-sheet .a4-ref-items-wrap {
-    flex: 1 1 auto !important;
-  }
-
-  .a4-ref-sheet .a4-items-spacer {
-    display: table !important;
-    flex: 1 1 0 !important;
-    min-height: 24mm !important;
-  }
-
-  .a4-ref-sheet .a4-items-spacer tbody,
-  .a4-ref-sheet .a4-items-spacer tr {
-    height: 100% !important;
-  }
-}
-
-.a4-pdf-single-page .a4-outer-frame {
-  min-height: 266mm;
 }

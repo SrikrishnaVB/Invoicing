@@ -100,8 +100,7 @@ export function InvoicePreview({
     if (downloadingPdf || printingPdf) return;
     setDownloadingPdf(true);
     try {
-      if (!sheetRef.current) throw new Error('Invoice preview is not available for PDF export.');
-      await downloadInvoicePdf(invoice, sheetRef.current);
+      await downloadInvoicePdf(invoice, companyBusinessSubtitle);
     } finally {
       setDownloadingPdf(false);
     }
@@ -650,27 +649,6 @@ export function InvoicePreview({
                     </td>
                   </tr>
                 ))}
-              </tbody>
-            </table>
-
-            <table className="a4-items-spacer" role="presentation" aria-hidden="true">
-              <colgroup>
-                <col style={{ width: 38 }} />
-                <col />
-                <col style={{ width: 66 }} />
-                <col style={{ width: 50 }} />
-                <col style={{ width: 50 }} />
-                <col style={{ width: 76 }} />
-                <col style={{ width: 44 }} />
-                <col style={{ width: 84 }} />
-                <col style={{ width: 88 }} />
-              </colgroup>
-              <tbody>
-                <tr>
-                  {Array.from({ length: 9 }, (_, idx) => (
-                    <td key={idx} />
-                  ))}
-                </tr>
               </tbody>
             </table>
 
