@@ -22,11 +22,15 @@ export function SignInPage() {
     }
 
     setSubmitting(true);
-    const result = await signIn(email, password);
-    setSubmitting(false);
-
-    if (result.error) {
-      setError(result.error);
+    try {
+      const result = await signIn(email, password);
+      if (result.error) {
+        setError(result.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

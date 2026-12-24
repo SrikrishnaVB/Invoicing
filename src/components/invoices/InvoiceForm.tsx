@@ -50,8 +50,14 @@ interface InvoiceFormProps {
   onCancel: () => void;
 }
 
+import { localTodayIso } from '../../utils/dateFormat';
+import { round2 as sharedRound2 } from '../../utils/invoiceTotals';
+
+const DEFAULT_INVOICE_NOTES =
+  'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.';
+
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  return localTodayIso();
 }
 
 interface LineItemRowState {
@@ -68,7 +74,7 @@ interface LineItemRowState {
 }
 
 function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  return sharedRound2(value);
 }
 
 function createEmptyLineItemRow(): LineItemRowState {
@@ -181,10 +187,21 @@ export function InvoiceForm({
     const backup = readDraftBackup(userId, company.id, draftKey);
     if (!backup) return null;
     if (!initialInvoice) return backup;
+    if (backup.syncedToSupabase) return null;
     const backupTs = Date.parse(backup.updatedAt) || 0;
     const remoteTs = Date.parse(initialInvoice.updated_at) || 0;
     return backupTs > remoteTs ? backup : null;
   }, [userId, company.id, draftKey, initialInvoice]);
+
+  const mountedRef = useRef(true);
+  const editVersionRef = useRef(0);
+  const skipNextAutosaveRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [customerId, setCustomerId] = useState<string>(
     restoredBackup?.customerId ?? initialInvoice?.customer_id ?? '',
@@ -196,6 +213,7 @@ export function InvoiceForm({
 
   useEffect(() => {
     if (!initialInvoice && prevSuggestedNumberRef.current !== suggestedInvoiceNumber) {
+      skipNextAutosaveRef.current = true;
       setInvoiceNumber((curr) =>
         curr === prevSuggestedNumberRef.current ? suggestedInvoiceNumber : curr,
       );
@@ -205,6 +223,7 @@ export function InvoiceForm({
 
   useEffect(() => {
     if (initialInvoice?.invoice_number && !hasUserEditedRef.current) {
+      skipNextAutosaveRef.current = true;
       setInvoiceNumber(initialInvoice.invoice_number);
     }
   }, [initialInvoice?.id, initialInvoice?.invoice_number]);
@@ -248,9 +267,7 @@ export function InvoiceForm({
     restoredBackup?.shipToAddress ?? initialInvoice?.ship_to_address ?? '',
   );
   const [notes, setNotes] = useState(
-    restoredBackup?.notes ??
-      initialInvoice?.notes ??
-      'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.',
+    restoredBackup?.notes ?? initialInvoice?.notes ?? DEFAULT_INVOICE_NOTES,
   );
 
   const [itemRows, setItemRows] = useState<LineItemRowState[]>(() => {
@@ -409,7 +426,7 @@ export function InvoiceForm({
       gstMode: initialInvoice?.gst_mode ?? 'cgst_sgst',
       shipToName: initialInvoice?.ship_to_name ?? '',
       shipToAddress: initialInvoice?.ship_to_address ?? '',
-      notes: initialInvoice?.notes ?? '',
+      notes: initialInvoice?.notes ?? DEFAULT_INVOICE_NOTES,
       itemRows:
         initialInvoice && initialInvoice.items.length > 0
           ? initialInvoice.items.map((item) =>
@@ -440,6 +457,10 @@ export function InvoiceForm({
       if (base.dueDate !== curr.dueDate) changed.push('Due Date');
       if (base.ewayBillNumber !== curr.ewayBillNumber) changed.push('E-Way Bill No.');
       if (base.vehicleNumber !== curr.vehicleNumber) changed.push('Vehicle No.');
+      if (base.poNumber !== curr.poNumber) changed.push('P.O. Number');
+      if (base.poDate !== curr.poDate) changed.push('P.O. Date');
+      if (base.dispatchedThrough !== curr.dispatchedThrough) changed.push('Dispatched Through');
+      if (base.destination !== curr.destination) changed.push('Destination');
       if (base.placeOfSupply !== curr.placeOfSupply) changed.push('Place of Supply');
       if (base.gstMode !== curr.gstMode) changed.push('GST Mode');
       if (base.shipToName !== curr.shipToName || base.shipToAddress !== curr.shipToAddress) {
@@ -602,20 +623,26 @@ export function InvoiceForm({
       };
 
       try {
+        const versionAtStart = editVersionRef.current;
         const saved = await onAutosaveDraft(savedDraftIdRef.current, input, snap.selectedCustomer);
         savedDraftIdRef.current = saved.id;
-        if (saved.invoice_number && saved.invoice_number !== snap.invoiceNumber) {
-          setInvoiceNumber(saved.invoice_number);
+        if (!mountedRef.current) return;
+        const hasNewerEdits = editVersionRef.current !== versionAtStart;
+        if (!hasNewerEdits) {
+          if (saved.invoice_number && saved.invoice_number !== snap.invoiceNumber) {
+            skipNextAutosaveRef.current = true;
+            setInvoiceNumber(saved.invoice_number);
+          }
+          hasUserEditedRef.current = false;
+          clearDraftBackup(userId, company.id, draftKey);
+          if (saved.id !== draftKey) {
+            clearDraftBackup(userId, company.id, saved.id);
+          }
+          setSyncStatus('saved');
+          setSyncError(null);
+          setLastSavedAt(saved.updated_at);
+          setRestoredNotice(false);
         }
-        hasUserEditedRef.current = false;
-        clearDraftBackup(userId, company.id, draftKey);
-        if (saved.id !== draftKey) {
-          clearDraftBackup(userId, company.id, saved.id);
-        }
-        setSyncStatus('saved');
-        setSyncError(null);
-        setLastSavedAt(saved.updated_at);
-        setRestoredNotice(false);
 
         if (onRecordDraftActivity) {
           if (activityPauseTimerRef.current !== null) {
@@ -623,11 +650,21 @@ export function InvoiceForm({
           }
           activityPauseTimerRef.current = window.setTimeout(() => {
             activityPauseTimerRef.current = null;
-            void flushDraftActivity();
+            void flushDraftActivityRef.current();
           }, 10_000);
+        }
+        if (hasNewerEdits) {
+          if (debounceTimerRef.current !== null) {
+            window.clearTimeout(debounceTimerRef.current);
+          }
+          debounceTimerRef.current = window.setTimeout(() => {
+            debounceTimerRef.current = null;
+            void flushAutosaveRef.current();
+          }, 300);
         }
       } catch (err) {
         persistLocalBackupNow(false);
+        if (!mountedRef.current) return;
         setSyncStatus('error');
         setSyncError(err instanceof Error ? err.message : 'Unable to sync draft to Supabase.');
       }
@@ -650,7 +687,13 @@ export function InvoiceForm({
     draftKey,
   ]);
 
+  const flushAutosaveRef = useRef(flushAutosave);
+  flushAutosaveRef.current = flushAutosave;
+  const flushDraftActivityRef = useRef(flushDraftActivity);
+  flushDraftActivityRef.current = flushDraftActivity;
+
   const scheduleAutosave = useCallback(() => {
+    editVersionRef.current += 1;
     hasUserEditedRef.current = true;
     persistLocalBackupNow(false);
 
@@ -665,9 +708,9 @@ export function InvoiceForm({
     setSyncStatus('saving');
     debounceTimerRef.current = window.setTimeout(() => {
       debounceTimerRef.current = null;
-      void flushAutosave();
+      void flushAutosaveRef.current();
     }, 900);
-  }, [isIssuedEdit, persistLocalBackupNow, flushAutosave]);
+  }, [isIssuedEdit, persistLocalBackupNow]);
 
   // Trigger autosave whenever any editable field changes after mount
   const isFirstRenderRef = useRef(true);
@@ -675,8 +718,12 @@ export function InvoiceForm({
     if (isFirstRenderRef.current) {
       isFirstRenderRef.current = false;
       if (restoredBackup && !restoredBackup.syncedToSupabase && !isIssuedEdit) {
-        void flushAutosave();
+        void flushAutosaveRef.current();
       }
+      return;
+    }
+    if (skipNextAutosaveRef.current) {
+      skipNextAutosaveRef.current = false;
       return;
     }
     scheduleAutosave();
@@ -711,7 +758,7 @@ export function InvoiceForm({
       }
       persistLocalBackupNow(false);
       if (!isIssuedEdit) {
-        void flushAutosave();
+        void flushAutosaveRef.current();
       }
     };
 
@@ -723,27 +770,25 @@ export function InvoiceForm({
         !isIssuedEdit &&
         (syncStatusRef.current === 'error' || hasUserEditedRef.current)
       ) {
-        void flushAutosave();
+        void flushAutosaveRef.current();
       }
     };
 
     const handleOnline = () => {
       if (!isIssuedEdit && (syncStatusRef.current === 'error' || hasUserEditedRef.current)) {
-        void flushAutosave();
+        void flushAutosaveRef.current();
       }
     };
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('pagehide', flushNow);
     window.addEventListener('beforeunload', flushNow);
-    window.addEventListener('blur', flushNow);
     window.addEventListener('online', handleOnline);
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('pagehide', flushNow);
       window.removeEventListener('beforeunload', flushNow);
-      window.removeEventListener('blur', flushNow);
       window.removeEventListener('online', handleOnline);
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
@@ -756,13 +801,14 @@ export function InvoiceForm({
       if (hasUserEditedRef.current && !explicitSubmitRef.current) {
         persistLocalBackupNow(false);
         if (!isIssuedEdit) {
-          void flushAutosave().then(() => flushDraftActivity());
+          void flushAutosaveRef.current().then(() => flushDraftActivityRef.current());
         }
       } else if (!explicitSubmitRef.current && !isIssuedEdit) {
-        void flushDraftActivity();
+        void flushDraftActivityRef.current();
       }
     };
-  }, [flushAutosave, isIssuedEdit, persistLocalBackupNow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isIssuedEdit]);
 
   const updateItemRow = (index: number, patch: Partial<LineItemRowState>) => {
     setItemRows((prev) => prev.map((row, i) => (i === index ? { ...row, ...patch } : row)));
@@ -798,8 +844,13 @@ export function InvoiceForm({
       return;
     }
 
-    if (targetStatus === 'sent' && !selectedCustomer) {
+    if (!isIssuedEdit && targetStatus === 'sent' && !selectedCustomer) {
       setError('Select a customer before issuing an invoice.');
+      return;
+    }
+
+    if (dueDate < invoiceDate) {
+      setError('Due date cannot be earlier than the invoice date.');
       return;
     }
 
@@ -816,7 +867,8 @@ export function InvoiceForm({
         !Number.isFinite(disc) ||
         disc < 0 ||
         !Number.isFinite(gst) ||
-        gst < 0
+        gst < 0 ||
+        gst > 100
       ) {
         return true;
       }
@@ -864,13 +916,13 @@ export function InvoiceForm({
       window.clearTimeout(activityPauseTimerRef.current);
       activityPauseTimerRef.current = null;
     }
+    explicitSubmitRef.current = true;
+    submittingRef.current = true;
     if (inFlightSyncRef.current) {
       await inFlightSyncRef.current;
     }
 
     const changedFields = getChangedFieldsSinceBaseline(itemRows);
-    explicitSubmitRef.current = true;
-    submittingRef.current = true;
     setSubmitting(true);
     try {
       await onSave(

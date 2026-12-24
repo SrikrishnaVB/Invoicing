@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Cloud, FolderOpen, Link2, RefreshCw, Unlink } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -13,6 +14,10 @@ import type { CloudConnectionStatus, WorkDriveFolderOption } from '../types/doma
 
 export function SettingsPage() {
   const { isDevBypass, company, updateCompany } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initializedCompanyIdRef = useRef<string | null>(null);
+  const foldersRequestIdRef = useRef(0);
+  const cloudRequestIdRef = useRef(0);
 
   const [name, setName] = useState(company?.name ?? '');
   const [address, setAddress] = useState(company?.address ?? '');
@@ -48,48 +53,61 @@ export function SettingsPage() {
   const [cloudSuccess, setCloudSuccess] = useState<string | null>(null);
 
   const loadFolders = useCallback(async () => {
+    const reqId = ++foldersRequestIdRef.current;
     setLoadingFolders(true);
     try {
       const list = await listZohoWorkDriveFolders();
+      if (reqId !== foldersRequestIdRef.current) return;
       setFolders(list);
     } catch (err) {
+      if (reqId !== foldersRequestIdRef.current) return;
       setCloudError(err instanceof Error ? err.message : 'Unable to load WorkDrive folders.');
     } finally {
-      setLoadingFolders(false);
+      if (reqId === foldersRequestIdRef.current) setLoadingFolders(false);
     }
   }, []);
 
   const loadCloudConnections = useCallback(async () => {
+    const reqId = ++cloudRequestIdRef.current;
     setLoadingCloud(true);
     setCloudError(null);
     try {
       const status = await getZohoWorkDriveStatus(isDevBypass);
+      if (reqId !== cloudRequestIdRef.current) return;
       setWorkdriveStatus(status);
       if (status.accounts_domain) setAccountsDomain(status.accounts_domain);
-      if (status.folder_id) setSelectedFolderId(status.folder_id);
+      setSelectedFolderId(status.folder_id || '');
       if (status.connected) {
         void loadFolders();
       } else {
+        foldersRequestIdRef.current += 1;
         setFolders([]);
       }
     } catch (err) {
+      if (reqId !== cloudRequestIdRef.current) return;
       setCloudError(err instanceof Error ? err.message : 'Unable to load Zoho WorkDrive status.');
     } finally {
-      setLoadingCloud(false);
+      if (reqId === cloudRequestIdRef.current) setLoadingCloud(false);
     }
   }, [isDevBypass, loadFolders]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const zohoConnected = params.get('zoho_connected');
-    const zohoError = params.get('zoho_error');
-    if (zohoConnected === '1') {
-      setCloudSuccess('Zoho WorkDrive connected. Select a destination folder below.');
-      window.history.replaceState({}, '', window.location.pathname);
-    } else if (zohoError) {
-      setCloudError(zohoError);
-      window.history.replaceState({}, '', window.location.pathname);
+    const zohoConnected = searchParams.get('zoho_connected');
+    const zohoError = searchParams.get('zoho_error');
+    if (zohoConnected === '1' || zohoError) {
+      if (zohoConnected === '1') {
+        setCloudSuccess('Zoho WorkDrive connected. Select a destination folder below.');
+      } else if (zohoError) {
+        setCloudError(zohoError);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('zoho_connected');
+      next.delete('zoho_error');
+      setSearchParams(next, { replace: true });
     }
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
     void loadCloudConnections();
   }, [loadCloudConnections]);
 
@@ -149,7 +167,8 @@ export function SettingsPage() {
   };
 
   useEffect(() => {
-    if (!company) return;
+    if (!company || initializedCompanyIdRef.current === company.id) return;
+    initializedCompanyIdRef.current = company.id;
     setName(company.name);
     setAddress(company.address);
     setContactEmail(company.contact_email);
@@ -200,30 +219,49 @@ export function SettingsPage() {
       return;
     }
 
-    setSavingCompany(true);
-    const result = await updateCompany({
-      name,
-      address,
-      contactEmail,
-      contactPhone,
-      gstin,
-      msmeNumber,
-      businessSubtitle,
-      qrCodeUrl,
-      invoicePrefix,
-      invoicePadding,
-      gstRates: parsedGstRates,
-      defaultCurrency: currency,
-      paymentInstructions,
-    });
-    setSavingCompany(false);
-
-    if (result.error) {
-      setCompanyError(result.error);
-      return;
+    const trimmedQr = qrCodeUrl.trim();
+    if (trimmedQr) {
+      try {
+        const parsedQr = new URL(trimmedQr);
+        if (parsedQr.protocol !== 'https:' && parsedQr.protocol !== 'http:') {
+          setCompanyError('Payment QR Image URL must start with https:// or http://.');
+          return;
+        }
+      } catch {
+        setCompanyError('Enter a valid Payment QR Image URL.');
+        return;
+      }
     }
 
-    setCompanySuccess('Company profile updated.');
+    setSavingCompany(true);
+    try {
+      const result = await updateCompany({
+        name,
+        address,
+        contactEmail,
+        contactPhone,
+        gstin,
+        msmeNumber,
+        businessSubtitle,
+        qrCodeUrl: trimmedQr,
+        invoicePrefix,
+        invoicePadding,
+        gstRates: parsedGstRates,
+        defaultCurrency: currency,
+        paymentInstructions,
+      });
+
+      if (result.error) {
+        setCompanyError(result.error);
+        return;
+      }
+
+      setCompanySuccess('Company profile updated.');
+    } catch (err) {
+      setCompanyError(err instanceof Error ? err.message : 'Unable to update company profile.');
+    } finally {
+      setSavingCompany(false);
+    }
   };
 
   return (

@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
 import { LogOut, Menu, Moon, Sun, X } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { NAV_ITEMS } from './navItems';
@@ -21,6 +21,17 @@ export function AppShell({ children }: AppShellProps) {
 
   const closeMobileMenu = () => setMobileMenuOpen(false);
 
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
   return (
     <div className="app-shell">
       <div
@@ -29,7 +40,11 @@ export function AppShell({ children }: AppShellProps) {
         aria-hidden="true"
       />
 
-      <aside className={`sidebar ${mobileMenuOpen ? 'open' : ''}`} aria-label="Primary navigation">
+      <aside
+        id="primary-sidebar"
+        className={`sidebar ${mobileMenuOpen ? 'open' : ''}`}
+        aria-label="Primary navigation"
+      >
         <div className="sidebar-brand">
           <BrandLogo subtitle={company?.name} />
           <button
@@ -81,6 +96,8 @@ export function AppShell({ children }: AppShellProps) {
               className="menu-toggle-btn"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="primary-sidebar"
             >
               <Menu size={18} />
             </button>
@@ -106,23 +123,20 @@ export function AppShell({ children }: AppShellProps) {
               <span className="hide-on-xs">{theme === 'dark' ? 'Light' : 'Dark'}</span>
             </button>
             {isDevBypass ? (
-              <>
-                <span className="phase-chip">Dev Only · Auth Off</span>
-                <Link to="/" className="btn btn-ghost btn-sm">
-                  Sign in
-                </Link>
-              </>
+              <span className="phase-chip hide-on-xs">Dev Only · Auth Off</span>
             ) : (
-              <>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => void signOut()}
-                >
-                  <LogOut size={15} aria-hidden="true" />
-                  <span className="hide-on-xs">Sign Out</span>
-                </button>
-              </>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  void signOut().catch(() => {
+                    // Handled by AuthContext
+                  });
+                }}
+              >
+                <LogOut size={15} aria-hidden="true" />
+                <span className="hide-on-xs">Sign Out</span>
+              </button>
             )}
           </div>
         </header>

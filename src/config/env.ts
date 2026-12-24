@@ -22,10 +22,20 @@ function isNonPlaceholder(value: string | undefined, placeholders: string[]): va
   return !placeholders.some((fragment) => trimmed.includes(fragment));
 }
 
+function isValidHttpUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 const rawUrl = import.meta.env.VITE_SUPABASE_URL as string | undefined;
 const rawPublishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
 
-const hasValidUrl = isNonPlaceholder(rawUrl, PLACEHOLDER_URL_FRAGMENTS);
+const hasValidUrl =
+  isNonPlaceholder(rawUrl, PLACEHOLDER_URL_FRAGMENTS) && isValidHttpUrl(rawUrl.trim());
 const hasValidKey = isNonPlaceholder(rawPublishableKey, PLACEHOLDER_KEY_FRAGMENTS);
 
 export const supabaseConfig: SupabaseEnvConfig = {

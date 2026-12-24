@@ -13,6 +13,52 @@ export const ALLOWED_ACCOUNTS_DOMAINS = new Set([
   'https://accounts.zoho.sa',
 ]);
 
+const ALLOWED_API_HOSTS = new Set([
+  'www.zohoapis.com',
+  'www.zohoapis.in',
+  'www.zohoapis.eu',
+  'www.zohoapis.com.au',
+  'www.zohoapis.jp',
+  'www.zohoapis.ca',
+  'www.zohoapis.sa',
+  'workdrive.zoho.com',
+  'workdrive.zoho.in',
+  'workdrive.zoho.eu',
+  'workdrive.zoho.com.au',
+  'workdrive.zoho.jp',
+  'workdrive.zohocloud.ca',
+  'workdrive.zoho.sa',
+]);
+
+export class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HttpError';
+    this.status = status;
+  }
+}
+
+export async function parseJsonSafe<T = Record<string, unknown>>(res: Response): Promise<T> {
+  const text = await res.text();
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new HttpError(
+      res.status >= 400 ? 502 : 500,
+      `Unexpected non-JSON response from Zoho (HTTP ${res.status}).`,
+    );
+  }
+}
+
+export function safeReturnPath(raw: unknown): string {
+  if (typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('\\')) {
+    return raw;
+  }
+  return '/settings';
+}
+
 export interface VercelApiRequest {
   method?: string;
   url?: string;
@@ -57,10 +103,24 @@ export function normalizeAccountsDomain(domain?: unknown): string {
 }
 
 export function deriveWorkDriveApiBase(accountsDomain: string, apiDomain?: string): string {
-  if (apiDomain && apiDomain.startsWith('https://')) {
-    return apiDomain.replace('workdrive.zoho.', 'www.zohoapis.').replace(/\/$/, '');
+  if (apiDomain && apiDomain.trim()) {
+    try {
+      const parsed = new URL(apiDomain.trim());
+      if (parsed.protocol === 'https:' && ALLOWED_API_HOSTS.has(parsed.hostname)) {
+        const host = parsed.hostname.replace(/^workdrive\.zoho\./, 'www.zohoapis.');
+        if (ALLOWED_API_HOSTS.has(host)) {
+          return `https://${host}`;
+        }
+      }
+    } catch {
+      // Fall back to accountsDomain mapping below.
+    }
   }
-  return accountsDomain.replace('https://accounts.', 'https://www.zohoapis.').replace(/\/$/, '');
+  const safeAccounts = normalizeAccountsDomain(accountsDomain);
+  return safeAccounts
+    .replace('https://accounts.zohocloud.ca', 'https://www.zohoapis.ca')
+    .replace('https://accounts.', 'https://www.zohoapis.')
+    .replace(/\/$/, '');
 }
 
 export function getServiceClient() {
@@ -70,14 +130,52 @@ export function getServiceClient() {
 }
 
 export function getRequestOrigin(req: VercelApiRequest): string {
+  const configuredOrigin = getServerEnv('APP_ORIGIN');
+  if (configuredOrigin) {
+    return configuredOrigin.replace(/\/$/, '');
+  }
   const protoHeader = req.headers['x-forwarded-proto'];
   const hostHeader = req.headers['x-forwarded-host'] || req.headers.host;
-  const proto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader || 'https';
-  const host = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || '';
-  if (!host) {
-    throw new Error('Unable to determine Vercel host URL.');
+  const protoRaw = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader || 'https';
+  const proto = protoRaw === 'http' || protoRaw === 'https' ? protoRaw : 'https';
+  const hostRaw = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader || '';
+  const host = hostRaw.split(',')[0].trim();
+  if (!host || !/^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+    throw new HttpError(400, 'Unable to determine valid host URL.');
   }
   return `${proto}://${host}`;
+}
+
+export function validateRedirectOrigin(candidate: unknown, fallbackOrigin: string): string {
+  if (typeof candidate !== 'string' || !candidate.trim()) return fallbackOrigin;
+  try {
+    const parsed = new URL(candidate.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return fallbackOrigin;
+    const normalized = parsed.origin;
+    const allowRaw = getServerEnv('ALLOWED_ORIGINS');
+    const allowList = new Set<string>(
+      [
+        fallbackOrigin,
+        getServerEnv('APP_ORIGIN'),
+        ...allowRaw
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ]
+        .filter(Boolean)
+        .map((o) => {
+          try {
+            return new URL(o).origin;
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean),
+    );
+    return allowList.has(normalized) ? normalized : fallbackOrigin;
+  } catch {
+    return fallbackOrigin;
+  }
 }
 
 export function getCallbackUrl(req: VercelApiRequest): string {
@@ -88,7 +186,7 @@ export function getCallbackUrl(req: VercelApiRequest): string {
 
 export async function getAuthenticatedOwnerCompanyFromToken(accessToken: string) {
   if (!accessToken) {
-    throw new Error('Authentication required. Please sign in to BillMint.');
+    throw new HttpError(401, 'Authentication required. Please sign in to BillMint.');
   }
 
   const url = requireServerEnv('SUPABASE_URL', 'VITE_SUPABASE_URL');
@@ -105,7 +203,7 @@ export async function getAuthenticatedOwnerCompanyFromToken(accessToken: string)
   } = await userClient.auth.getUser();
 
   if (userError || !user) {
-    throw new Error('Invalid or expired session. Please sign in again.');
+    throw new HttpError(401, 'Invalid or expired session. Please sign in again.');
   }
 
   const service = getServiceClient();
@@ -115,8 +213,11 @@ export async function getAuthenticatedOwnerCompanyFromToken(accessToken: string)
     .eq('owner_id', user.id)
     .maybeSingle();
 
-  if (companyError || !company) {
-    throw new Error('No company profile found for this account.');
+  if (companyError) {
+    throw new HttpError(500, companyError.message);
+  }
+  if (!company) {
+    throw new HttpError(404, 'No company profile found for this account.');
   }
 
   return { user, company, service };
@@ -126,7 +227,7 @@ export async function getAuthenticatedOwnerCompany(req: VercelApiRequest) {
   const authHeaderRaw = req.headers.authorization;
   const authHeader = Array.isArray(authHeaderRaw) ? authHeaderRaw[0] : authHeaderRaw || '';
   if (!authHeader.startsWith('Bearer ')) {
-    throw new Error('Authentication required. Please sign in to BillMint.');
+    throw new HttpError(401, 'Authentication required. Please sign in to BillMint.');
   }
   return getAuthenticatedOwnerCompanyFromToken(authHeader.slice(7).trim());
 }
@@ -204,7 +305,7 @@ export async function exchangeZohoCode(
       grant_type: 'authorization_code',
     }),
   });
-  const data = (await res.json()) as Record<string, unknown>;
+  const data = await parseJsonSafe<Record<string, unknown>>(res);
   if (!res.ok || data.error || typeof data.access_token !== 'string') {
     throw new Error(String(data.error || 'Zoho WorkDrive OAuth token exchange failed.'));
   }
@@ -219,9 +320,9 @@ export async function exchangeZohoCode(
       headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
     });
     if (meRes.ok) {
-      const meJson = (await meRes.json()) as {
+      const meJson = await parseJsonSafe<{
         data?: { attributes?: { email_id?: string; display_name?: string } };
-      };
+      }>(meRes);
       const email = meJson?.data?.attributes?.email_id;
       const name = meJson?.data?.attributes?.display_name;
       if (email || name) {
@@ -271,8 +372,10 @@ export async function getValidWorkDriveSession(
   }
 
   const accountsDomain = normalizeAccountsDomain(conn.accounts_domain);
-  const workdriveBase =
-    (tok.workdrive_base as string) || deriveWorkDriveApiBase(accountsDomain, tok.api_domain);
+  const workdriveBase = deriveWorkDriveApiBase(
+    accountsDomain,
+    (tok.workdrive_base as string) || (tok.api_domain as string) || undefined,
+  );
 
   const expiresMs = tok.expires_at ? Date.parse(tok.expires_at) : 0;
   if (tok.access_token && expiresMs > Date.now() + 60_000) {
@@ -284,7 +387,7 @@ export async function getValidWorkDriveSession(
   }
 
   if (!tok.refresh_token) {
-    throw new Error('Zoho WorkDrive session expired. Please reconnect in Settings.');
+    throw new HttpError(401, 'Zoho WorkDrive session expired. Please reconnect in Settings.');
   }
 
   const clientId = requireServerEnv('ZOHO_CLIENT_ID');
@@ -300,20 +403,27 @@ export async function getValidWorkDriveSession(
       grant_type: 'refresh_token',
     }),
   });
-  const data = (await res.json()) as Record<string, unknown>;
+  const data = await parseJsonSafe<Record<string, unknown>>(res);
   if (!res.ok || typeof data.access_token !== 'string') {
-    throw new Error(String(data.error || 'Failed to refresh Zoho WorkDrive token.'));
+    throw new HttpError(401, String(data.error || 'Failed to refresh Zoho WorkDrive token.'));
   }
 
   const nextExpires = new Date(Date.now() + (Number(data.expires_in) || 3600) * 1000).toISOString();
-  await service
+  const tokenUpdate: Record<string, string> = {
+    access_token: data.access_token,
+    expires_at: nextExpires,
+  };
+  if (typeof data.refresh_token === 'string' && data.refresh_token.trim()) {
+    tokenUpdate.refresh_token = data.refresh_token.trim();
+  }
+  const { error: tokUpdErr } = await service
     .from('zoho_workdrive_tokens')
-    .update({
-      access_token: data.access_token,
-      expires_at: nextExpires,
-    })
+    .update(tokenUpdate)
     .eq('connection_id', conn.id)
     .eq('owner_id', ownerId);
+  if (tokUpdErr) {
+    throw new HttpError(500, `Failed to persist refreshed Zoho token: ${tokUpdErr.message}`);
+  }
 
   return {
     accessToken: data.access_token,
@@ -332,9 +442,9 @@ async function fetchChildFolders(
     { headers: { Authorization: `Zoho-oauthtoken ${accessToken}` } },
   );
   if (!res.ok) return [];
-  const json = (await res.json()) as {
+  const json = await parseJsonSafe<{
     data?: Array<{ id?: string; attributes?: { name?: string } }>;
-  };
+  }>(res);
   const out: Array<{ id: string; name: string }> = [];
   for (const item of json?.data ?? []) {
     if (item?.id && item?.attributes?.name) {
@@ -356,20 +466,23 @@ export async function listWorkDriveFolders(accessToken: string, workdriveBase: s
   const meRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/me`, {
     headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
   });
-  const meJson = (await meRes.json()) as { data?: { id?: string } };
+  const meJson = await parseJsonSafe<{ data?: { id?: string } }>(meRes);
   const userId = meJson?.data?.id;
   if (!meRes.ok || !userId) {
     throw new Error('Unable to read Zoho WorkDrive user profile.');
   }
 
   // 1. My Folders (privatespace can return either an array or single object)
-  const privRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/${userId}/privatespace`, {
-    headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
-  });
+  const privRes = await fetch(
+    `${workdriveBase}/workdrive/api/v1/users/${encodeURIComponent(userId)}/privatespace`,
+    {
+      headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
+    },
+  );
   if (privRes.ok) {
-    const privJson = (await privRes.json()) as {
+    const privJson = await parseJsonSafe<{
       data?: { id?: string } | Array<{ id?: string }>;
-    };
+    }>(privRes);
     const privNode = Array.isArray(privJson?.data) ? privJson.data[0] : privJson?.data;
     const privId = privNode?.id;
     if (privId) {
@@ -386,25 +499,31 @@ export async function listWorkDriveFolders(accessToken: string, workdriveBase: s
   }
 
   // 2. Team Folders + 2 levels of subfolders
-  const teamsRes = await fetch(`${workdriveBase}/workdrive/api/v1/users/${userId}/teams`, {
-    headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
-  });
+  const teamsRes = await fetch(
+    `${workdriveBase}/workdrive/api/v1/users/${encodeURIComponent(userId)}/teams`,
+    {
+      headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
+    },
+  );
   if (teamsRes.ok) {
-    const teamsJson = (await teamsRes.json()) as {
+    const teamsJson = await parseJsonSafe<{
       data?: Array<{ id?: string; attributes?: { name?: string } }>;
-    };
+    }>(teamsRes);
     for (const team of teamsJson?.data ?? []) {
       const teamId = team?.id;
       const teamName = team?.attributes?.name || 'Team';
       if (!teamId) continue;
 
-      const tfRes = await fetch(`${workdriveBase}/workdrive/api/v1/teams/${teamId}/teamfolders`, {
-        headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
-      });
+      const tfRes = await fetch(
+        `${workdriveBase}/workdrive/api/v1/teams/${encodeURIComponent(teamId)}/teamfolders`,
+        {
+          headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
+        },
+      );
       if (tfRes.ok) {
-        const tfJson = (await tfRes.json()) as {
+        const tfJson = await parseJsonSafe<{
           data?: Array<{ id?: string; attributes?: { name?: string } }>;
-        };
+        }>(tfRes);
         for (const tf of tfJson?.data ?? []) {
           if (tf?.id && tf?.attributes?.name) {
             addFolder(tf.id, tf.attributes.name, teamName);

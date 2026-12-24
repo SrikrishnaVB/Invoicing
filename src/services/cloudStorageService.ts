@@ -1,5 +1,6 @@
 import { supabaseConfig } from '../config/env';
 import { getSupabaseClient } from '../lib/supabase';
+import { buildDownloadedInvoiceFilename } from '../utils/invoicePdf';
 import type {
   CloudConnectionStatus,
   CloudProvider,
@@ -32,11 +33,7 @@ const DEFAULT_WORKDRIVE_STATUS: CloudConnectionStatus = {
 };
 
 export function buildInvoicePdfFilename(invoiceNumber: string, buyerName: string): string {
-  const safeNum = (invoiceNumber || 'Invoice').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const safeCustomer = (buyerName || 'Customer').trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
-  const trimmedCustomer = safeCustomer.replace(/^_+|_+$/g, '') || 'Customer';
-  const trimmedNum = safeNum.replace(/^_+|_+$/g, '') || 'Invoice';
-  return `${trimmedNum}_${trimmedCustomer}.pdf`;
+  return buildDownloadedInvoiceFilename(invoiceNumber, buyerName);
 }
 
 async function getAuthHeaders(): Promise<Record<string, string>> {
@@ -130,26 +127,26 @@ export async function connectZohoWorkDrive(
   accountsDomain: string,
   returnTo?: string,
 ): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase || !supabaseConfig.isConfigured) {
-    throw new Error('Supabase is not configured.');
-  }
-  const {
-    data: { session },
-    error,
-  } = await supabase.auth.getSession();
-  if (error || !session?.access_token) {
-    throw new Error('Sign in to BillMint before connecting Zoho WorkDrive.');
-  }
-
+  const headers = await getAuthHeaders();
   const targetPath = returnTo || window.location.pathname || '/settings';
-  const params = new URLSearchParams({
-    token: session.access_token,
-    dc: accountsDomain,
-    returnTo: targetPath,
-  });
-
-  window.location.assign(`/api/zoho/connect?${params.toString()}`);
+  const data = await callWorkDriveApi<{ authUrl?: string }>(
+    getApiUrl(),
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'start_oauth',
+        accountsDomain,
+        redirectOrigin: window.location.origin,
+        returnTo: targetPath,
+      }),
+    },
+    'Unable to start Zoho WorkDrive connection',
+  );
+  if (!data.authUrl) {
+    throw new Error('Zoho authorization URL was not returned.');
+  }
+  window.location.assign(data.authUrl);
 }
 
 export async function listZohoWorkDriveFolders(): Promise<WorkDriveFolderOption[]> {
@@ -211,6 +208,10 @@ export async function uploadInvoicePdfToWorkDrive(params: {
     | 'cloud_uploaded_at'
   >
 > {
+  const MAX_UPLOAD_BYTES = 3_200_000;
+  if (params.pdfBlob.size > MAX_UPLOAD_BYTES) {
+    throw new Error('Invoice PDF exceeds the 3.2 MB cloud upload limit.');
+  }
   const headers = await getAuthHeaders();
   const fileName = buildInvoicePdfFilename(params.invoice.invoice_number, params.invoice.buyer_name);
   const pdfBase64 = await blobToBase64(params.pdfBlob);
@@ -238,10 +239,13 @@ export async function uploadInvoicePdfToWorkDrive(params: {
     },
     'Zoho WorkDrive upload failed',
   );
+  if (!data.cloud_file_id || !data.cloud_file_url) {
+    throw new Error(data.cloud_upload_error || 'Zoho WorkDrive did not return file details.');
+  }
   return {
     cloud_provider: data.cloud_provider ?? 'zoho_workdrive',
-    cloud_file_id: data.cloud_file_id ?? '',
-    cloud_file_url: data.cloud_file_url ?? '',
+    cloud_file_id: data.cloud_file_id,
+    cloud_file_url: data.cloud_file_url,
     cloud_folder_id: data.cloud_folder_id ?? '',
     cloud_folder_name: data.cloud_folder_name ?? '',
     cloud_upload_status: data.cloud_upload_status ?? 'uploaded',

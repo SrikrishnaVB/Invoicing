@@ -306,26 +306,21 @@ export async function listInvoices(
   if (invError) throw new Error(invError.message);
   if (!invoiceRows || invoiceRows.length === 0) return [];
 
-  const invoiceIds = invoiceRows.map((row) => row.id as string);
-
   const [itemsRes, paymentsRes, activitiesRes] = await Promise.all([
     supabase
       .from('invoice_items')
       .select('*')
       .eq('company_id', companyId)
-      .in('invoice_id', invoiceIds)
       .order('sort_order', { ascending: true }),
     supabase
       .from('invoice_payments')
       .select('*')
       .eq('company_id', companyId)
-      .in('invoice_id', invoiceIds)
       .order('payment_date', { ascending: false }),
     supabase
       .from('invoice_activities')
       .select('*')
       .eq('company_id', companyId)
-      .in('invoice_id', invoiceIds)
       .order('created_at', { ascending: false }),
   ]);
 
@@ -514,7 +509,11 @@ export async function updateDraftInvoice(
   input: InvoiceFormInput,
   status: 'draft' | 'sent',
   isDevBypass: boolean,
-  options?: { skipActivity?: boolean; changedFields?: string[] },
+  options?: {
+    skipActivity?: boolean;
+    changedFields?: string[];
+    existingActivities?: InvoiceActivity[];
+  },
 ): Promise<Invoice> {
   const { totals, row } = buildInvoiceRecordPayload(company, customer, input, status);
   const shouldLogActivity = status === 'sent' || !options?.skipActivity;
@@ -636,7 +635,9 @@ export async function updateDraftInvoice(
     ...updatedInvoice,
     items: totals.items,
     payments: [],
-    activities: activity ? [activity] : [],
+    activities: activity
+      ? [activity, ...(options?.existingActivities ?? [])]
+      : options?.existingActivities ?? [],
   };
 }
 
@@ -794,6 +795,7 @@ export async function cancelInvoice(
     .update({ status: 'cancelled' })
     .eq('id', invoice.id)
     .eq('company_id', companyId)
+    .neq('status', 'paid')
     .select('*')
     .single();
 
@@ -855,6 +857,7 @@ export async function archiveInvoice(
     .update({ archived_at: now })
     .eq('id', invoice.id)
     .eq('company_id', companyId)
+    .not('status', 'in', '(draft,cancelled)')
     .select('*')
     .single();
 
@@ -990,8 +993,8 @@ function buildIssuedEditSummary(
   }
   if (prev.items.length !== nextItemCount) {
     changes.push(`Line items (${prev.items.length} → ${nextItemCount})`);
-  } else {
-    changes.push('Line items / details updated');
+  } else if (prev.grand_total === nextGrandTotal && changes.length === 0) {
+    changes.push('Details / line items updated');
   }
   if (prev.grand_total !== nextGrandTotal) {
     changes.push(

@@ -4,17 +4,11 @@ import {
   getCallbackUrl,
   getRequestOrigin,
   normalizeAccountsDomain,
+  safeReturnPath,
   signOAuthState,
   type VercelApiRequest,
   type VercelApiResponse,
 } from '../_zohoWorkdrive.js';
-
-function safeReturnPath(raw: unknown): string {
-  if (typeof raw === 'string' && raw.startsWith('/') && !raw.startsWith('//')) {
-    return raw;
-  }
-  return '/settings';
-}
 
 export default async function handler(req: VercelApiRequest, res: VercelApiResponse) {
   const q = req.query ?? {};

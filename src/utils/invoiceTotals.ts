@@ -1,4 +1,5 @@
 import type { GstMode, InvoiceFormInput, InvoiceLineItem } from '../types/domain';
+import { localTodayIso } from './dateFormat';
 
 export interface CalculatedInvoiceTotals {
   items: InvoiceLineItem[];
@@ -12,8 +13,11 @@ export interface CalculatedInvoiceTotals {
   grandTotal: number;
 }
 
-function round2(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+export function round2(value: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num === 0) return 0;
+  const sign = num < 0 ? -1 : 1;
+  return (sign * Math.round(Math.abs(num) * 100 + 1e-9)) / 100;
 }
 
 export function calculateInvoiceTotals(
@@ -91,16 +95,16 @@ export function getEffectiveInvoiceStatus(
   amountPaid: number,
   dueDate: string,
 ): 'draft' | 'sent' | 'partially_paid' | 'paid' | 'overdue' | 'cancelled' {
-  if (status === 'draft' || status === 'cancelled' || status === 'paid') {
+  if (status === 'draft' || status === 'cancelled') {
     return status;
   }
 
   const remaining = getRemainingBalance(grandTotal, amountPaid);
-  if (remaining <= 0 && grandTotal > 0) {
+  if (remaining <= 0 && (grandTotal > 0 || status === 'paid')) {
     return 'paid';
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localTodayIso();
   if (dueDate && dueDate < today && remaining > 0) {
     return 'overdue';
   }

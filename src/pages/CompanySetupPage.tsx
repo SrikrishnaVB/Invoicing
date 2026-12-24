@@ -29,18 +29,23 @@ export function CompanySetupPage() {
     }
 
     setSubmitting(true);
-    const result = await createCompany({
-      name,
-      address,
-      contactEmail,
-      contactPhone,
-      defaultCurrency: currency,
-      paymentInstructions,
-    });
-    setSubmitting(false);
+    try {
+      const result = await createCompany({
+        name,
+        address,
+        contactEmail,
+        contactPhone,
+        defaultCurrency: currency,
+        paymentInstructions,
+      });
 
-    if (result.error) {
-      setError(result.error);
+      if (result.error) {
+        setError(result.error);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to create company profile.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

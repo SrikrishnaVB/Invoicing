@@ -21,6 +21,7 @@ function round2(value: number): number {
 function sanitizePdfText(value: string | undefined | null): string {
   return (value ?? '')
     .replace(/\u20B9\s*/g, 'Rs. ')
+    .replace(/[\u00A0\u202F]/g, ' ')
     .replace(/[\u2013\u2014]/g, '-')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
@@ -184,9 +185,13 @@ export async function buildInvoicePdf(
   const metaHalfW = rightColW / 2; // 47mm
 
   const sellerLines: Array<{ text: string; bold?: boolean; size: number }> = [];
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10.5);
   for (const part of pdf.splitTextToSize(sanitizePdfText(invoice.seller_name), leftColW - 6) as string[]) {
     sellerLines.push({ text: part, bold: true, size: 10.5 });
   }
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.5);
   if (invoice.seller_address) {
     for (const part of pdf.splitTextToSize(sanitizePdfText(invoice.seller_address), leftColW - 6) as string[]) {
       sellerLines.push({ text: part, size: 8.5 });
@@ -539,25 +544,41 @@ export async function buildInvoicePdf(
 
   // 5. Measure Lower Section (Totals + Amount Words + Tax Summary + Tax Words + Terms/Bank + Consultant + Signature)
   const estTotalsH = totalsBody.length * 6.2;
-  const amountWordsText = amountInWords(invoice.grand_total, currency);
+  const taxRows = buildTaxSummaryRows(invoice);
+  if (invoice.gst_mode === 'cgst_sgst' && taxRows.length > 0) {
+    const sumCgst = round2(taxRows.reduce((s, r) => s + r.cgstAmount, 0));
+    const diffCgst = round2(invoice.cgst_total - sumCgst);
+    if (diffCgst !== 0) {
+      const last = taxRows[taxRows.length - 1];
+      last.cgstAmount = round2(last.cgstAmount + diffCgst);
+      last.sgstAmount = round2(last.totalTax - last.cgstAmount);
+    }
+  }
+  const hasTaxSummary = invoice.gst_mode !== 'none';
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(8.2);
+  const amountWordsText = sanitizePdfText(amountInWords(invoice.grand_total, currency));
   const amountWordsLines = pdf.splitTextToSize(
     `Amount Chargeable (in words): ${amountWordsText}`,
     CONTENT_WIDTH_MM - 6,
   ) as string[];
   const amountWordsH = Math.max(8, 3.5 + measureTextBlockHeight(amountWordsLines, 8.2));
 
-  const taxRows = buildTaxSummaryRows(invoice);
-  const taxWordsText = amountInWords(invoice.gst_total, currency);
+  const taxWordsText = sanitizePdfText(amountInWords(invoice.gst_total, currency));
   const taxWordsLines = pdf.splitTextToSize(
     `Tax Amount (in words): ${taxWordsText}`,
     CONTENT_WIDTH_MM - 6,
   ) as string[];
-  const taxWordsH = Math.max(8, 3.5 + measureTextBlockHeight(taxWordsLines, 8.2));
+  const taxWordsH = hasTaxSummary
+    ? Math.max(8, 3.5 + measureTextBlockHeight(taxWordsLines, 8.2))
+    : 0;
 
-  const termsText =
-    invoice.notes?.trim() ||
-    'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.';
-  const termsLines = pdf.splitTextToSize(sanitizePdfText(termsText), CONTENT_WIDTH_MM - 6) as string[];
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8);
+  const termsText = invoice.notes ?? '';
+  const termsLines = termsText.trim()
+    ? (pdf.splitTextToSize(sanitizePdfText(termsText.trim()), CONTENT_WIDTH_MM - 6) as string[])
+    : [];
   const bankLines = invoice.seller_payment_instructions?.trim()
     ? (pdf.splitTextToSize(sanitizePdfText(invoice.seller_payment_instructions.trim()), CONTENT_WIDTH_MM - 6) as string[])
     : [];
@@ -568,15 +589,16 @@ export async function buildInvoicePdf(
   const bannerH = businessSubtitle ? 6.5 : 0;
   const sigH = 22;
 
-  const estTaxSummaryH = 11 + (taxRows.length + 1) * 5.8;
+  const estTaxSummaryH = hasTaxSummary ? 11 + (taxRows.length + 1) * 5.8 : 0;
   const lowerTotalH =
     estTotalsH + amountWordsH + estTaxSummaryH + taxWordsH + termsBankH + bannerH + sigH;
 
-  const isSinglePage = y + lowerTotalH <= MAX_Y_MM;
-  if (!isSinglePage) {
-    // Draw bold outer border around first page content before breaking
-    setOuterBlackStroke(pdf);
-    pdf.rect(MARGIN_MM, frameTopY, CONTENT_WIDTH_MM, y - frameTopY);
+  const isSinglePage = pdf.getNumberOfPages() === 1 && y + lowerTotalH <= MAX_Y_MM;
+  if (!isSinglePage && y + lowerTotalH > MAX_Y_MM) {
+    if (pdf.getNumberOfPages() === 1) {
+      setOuterBlackStroke(pdf);
+      pdf.rect(MARGIN_MM, frameTopY, CONTENT_WIDTH_MM, y - frameTopY);
+    }
     pdf.addPage('a4', 'portrait');
     y = MARGIN_MM;
   }
@@ -707,56 +729,58 @@ export async function buildInvoicePdf(
         ],
   );
 
-  autoTable(pdf, {
-    startY: y,
-    margin: { left: MARGIN_MM, right: MARGIN_MM, bottom: MARGIN_MM },
-    tableWidth: CONTENT_WIDTH_MM,
-    theme: 'grid',
-    styles: {
-      font: 'helvetica',
-      fontSize: 7.8,
-      textColor: [0, 0, 0],
-      lineColor: [0, 0, 0],
-      lineWidth: INNER_BORDER_MM,
-      cellPadding: { top: 1.5, right: 2, bottom: 1.5, left: 2 },
-    },
-    headStyles: {
-      fillColor: [248, 250, 252],
-      textColor: [0, 0, 0],
-      fontStyle: 'bold',
-      fontSize: 7.5,
-    },
-    head: taxHead,
-    body: taxBody,
-    columnStyles: isIgst
-      ? {
-          0: { cellWidth: 38, halign: 'left' },
-          1: { cellWidth: 42, halign: 'right' },
-          2: { cellWidth: 26, halign: 'right' },
-          3: { cellWidth: 42, halign: 'right' },
-          4: { cellWidth: 42, halign: 'right' },
-        }
-      : {
-          0: { cellWidth: 28, halign: 'left' },
-          1: { cellWidth: 34, halign: 'right' },
-          2: { cellWidth: 18, halign: 'right' },
-          3: { cellWidth: 28, halign: 'right' },
-          4: { cellWidth: 18, halign: 'right' },
-          5: { cellWidth: 28, halign: 'right' },
-          6: { cellWidth: 36, halign: 'right' },
-        },
-  });
+  if (hasTaxSummary) {
+    autoTable(pdf, {
+      startY: y,
+      margin: { left: MARGIN_MM, right: MARGIN_MM, bottom: MARGIN_MM },
+      tableWidth: CONTENT_WIDTH_MM,
+      theme: 'grid',
+      styles: {
+        font: 'helvetica',
+        fontSize: 7.8,
+        textColor: [0, 0, 0],
+        lineColor: [0, 0, 0],
+        lineWidth: INNER_BORDER_MM,
+        cellPadding: { top: 1.5, right: 2, bottom: 1.5, left: 2 },
+      },
+      headStyles: {
+        fillColor: [248, 250, 252],
+        textColor: [0, 0, 0],
+        fontStyle: 'bold',
+        fontSize: 7.5,
+      },
+      head: taxHead,
+      body: taxBody,
+      columnStyles: isIgst
+        ? {
+            0: { cellWidth: 38, halign: 'left' },
+            1: { cellWidth: 42, halign: 'right' },
+            2: { cellWidth: 26, halign: 'right' },
+            3: { cellWidth: 42, halign: 'right' },
+            4: { cellWidth: 42, halign: 'right' },
+          }
+        : {
+            0: { cellWidth: 28, halign: 'left' },
+            1: { cellWidth: 34, halign: 'right' },
+            2: { cellWidth: 18, halign: 'right' },
+            3: { cellWidth: 28, halign: 'right' },
+            4: { cellWidth: 18, halign: 'right' },
+            5: { cellWidth: 28, halign: 'right' },
+            6: { cellWidth: 36, halign: 'right' },
+          },
+    });
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + estTaxSummaryH;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    y = ((pdf as any).lastAutoTable?.finalY as number | undefined) ?? y + estTaxSummaryH;
 
-  // Draw Tax Amount (in words)
-  setInnerBlackStroke(pdf);
-  pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, taxWordsH);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.2);
-  drawTextLines(pdf, taxWordsLines, MARGIN_MM + 3, y + 4.8, 8.2);
-  y += taxWordsH;
+    // Draw Tax Amount (in words)
+    setInnerBlackStroke(pdf);
+    pdf.rect(MARGIN_MM, y, CONTENT_WIDTH_MM, taxWordsH);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.2);
+    drawTextLines(pdf, taxWordsLines, MARGIN_MM + 3, y + 4.8, 8.2);
+    y += taxWordsH;
+  }
 
   // Draw Terms & Notes (Top) and Bank Details (Right Under)
   setInnerBlackStroke(pdf);
@@ -967,7 +991,12 @@ export async function shareInvoicePdfToWhatsApp(
 
   pdf.save(filename);
   const waUrl = `https://wa.me/?text=${encodeURIComponent(messageText)}`;
-  window.open(waUrl, '_blank', 'noopener,noreferrer');
+  const opened = window.open(waUrl, '_blank', 'noopener,noreferrer');
+  if (!opened) {
+    throw new Error(
+      `Downloaded ${filename}, but your browser blocked opening WhatsApp. Please allow popups and attach the PDF manually.`,
+    );
+  }
   return { mode: 'download-and-wa', filename };
 }
 
@@ -984,22 +1013,32 @@ export async function printInvoicePdf(
   const blobUrl = URL.createObjectURL(blob);
 
   await new Promise<void>((resolve) => {
+    let settled = false;
     const iframe = document.createElement('iframe');
     iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
+    iframe.style.left = '-9999px';
+    iframe.style.top = '0';
+    iframe.style.width = '1px';
+    iframe.style.height = '1px';
+    iframe.style.opacity = '0';
     iframe.style.border = 'none';
     iframe.src = blobUrl;
 
-    const cleanup = () => {
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(fallbackTimer);
       setTimeout(() => {
         iframe.remove();
         URL.revokeObjectURL(blobUrl);
       }, 60_000);
       resolve();
     };
+
+    const fallbackTimer = window.setTimeout(() => {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      finish();
+    }, 5_000);
 
     iframe.onload = () => {
       try {
@@ -1008,8 +1047,13 @@ export async function printInvoicePdf(
       } catch {
         window.open(blobUrl, '_blank', 'noopener,noreferrer');
       } finally {
-        cleanup();
+        finish();
       }
+    };
+
+    iframe.onerror = () => {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      finish();
     };
 
     document.body.appendChild(iframe);

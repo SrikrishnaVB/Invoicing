@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -30,17 +30,21 @@ export function DashboardPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | InvoiceStatus>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
+  const loadRequestIdRef = useRef(0);
 
   const loadData = useCallback(async () => {
+    const reqId = ++loadRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const rows = await listInvoices(companyId, isDevBypass);
+      if (reqId !== loadRequestIdRef.current) return;
       setInvoices(rows);
     } catch (err) {
+      if (reqId !== loadRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load dashboard data.');
     } finally {
-      setLoading(false);
+      if (reqId === loadRequestIdRef.current) setLoading(false);
     }
   }, [companyId, isDevBypass]);
 
@@ -82,7 +86,7 @@ export function DashboardPage() {
         if (fromDate && inv.invoice_date < fromDate) return false;
         if (toDate && inv.invoice_date > toDate) return false;
         if (q) {
-          const match = [inv.invoice_number, inv.buyer_name]
+          const match = [inv.invoice_number, inv.buyer_name, inv.buyer_gstin]
             .join(' ')
             .toLowerCase()
             .includes(q);

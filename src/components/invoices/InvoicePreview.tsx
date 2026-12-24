@@ -98,7 +98,7 @@ export function InvoicePreview({
   const currency = invoice.currency_code || 'INR';
 
   const handleDownloadPdf = async () => {
-    if (downloadingPdf || printingPdf) return;
+    if (downloadingPdf || printingPdf || sharingWhatsApp) return;
     setDownloadingPdf(true);
     setPdfError(null);
     try {
@@ -114,8 +114,11 @@ export function InvoicePreview({
   const handlePrintPdf = async () => {
     if (downloadingPdf || printingPdf || sharingWhatsApp) return;
     setPrintingPdf(true);
+    setPdfError(null);
     try {
       await printInvoicePdf(invoice, companyBusinessSubtitle);
+    } catch (err) {
+      setPdfError(err instanceof Error ? err.message : 'Unable to open print preview.');
     } finally {
       setPrintingPdf(false);
     }
@@ -226,6 +229,16 @@ export function InvoicePreview({
     }
   }
   const taxSummaryRows = Array.from(taxSummaryMap.values());
+  // Reconcile last CGST/SGST row to invoice aggregate totals so columns always sum exactly.
+  if (invoice.gst_mode === 'cgst_sgst' && taxSummaryRows.length > 0) {
+    const sumCgst = round2(taxSummaryRows.reduce((s, r) => s + r.cgstAmount, 0));
+    const diffCgst = round2(invoice.cgst_total - sumCgst);
+    if (diffCgst !== 0) {
+      const last = taxSummaryRows[taxSummaryRows.length - 1];
+      last.cgstAmount = round2(last.cgstAmount + diffCgst);
+      last.sgstAmount = round2(last.totalTax - last.cgstAmount);
+    }
+  }
 
   return (
     <div>
@@ -756,7 +769,9 @@ export function InvoicePreview({
 
           {/* 5. Tax Summary Table + Tax Amount in Words */}
           <div className="a4-final-block">
-            <table className="a4-tax-summary-table">
+            {invoice.gst_mode !== 'none' && (
+              <>
+                <table className="a4-tax-summary-table">
               <thead>
                 <tr>
                   <th rowSpan={2}>HSN/SAC</th>
@@ -867,15 +882,15 @@ export function InvoicePreview({
                 {amountInWords(invoice.gst_total, currency)}
               </span>
             </div>
+              </>
+            )}
 
             {/* 6. Terms/Notes & Bank Details */}
             <section className="a4-ref-footer-details">
               <div className="a4-ref-terms-col">
                 <div className="a4-box-heading">Terms &amp; Notes</div>
                 <p className="a4-text-line" style={{ whiteSpace: 'pre-line' }}>
-                  {invoice.notes?.trim()
-                    ? invoice.notes
-                    : 'Interest on all Outstanding Invoices/Bills will be charged @ 23% PA.\nAll disputes subject to Hyderabad jurisdiction only.'}
+                  {invoice.notes ?? ''}
                 </p>
               </div>
 
@@ -929,7 +944,7 @@ export function InvoicePreview({
                     <div>
                       <div className="mono">{formatCurrency(payment.amount, currency)}</div>
                       <div className="page-subtitle">
-                        {payment.payment_date} · {payment.payment_method}
+                        {formatInvoiceDate(payment.payment_date)} · {payment.payment_method}
                         {payment.reference ? ` · Ref: ${payment.reference}` : ''}
                       </div>
                       {payment.notes && <div className="page-subtitle">{payment.notes}</div>}

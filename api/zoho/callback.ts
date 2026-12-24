@@ -4,6 +4,8 @@ import {
   getRequestOrigin,
   getServiceClient,
   normalizeAccountsDomain,
+  safeReturnPath,
+  validateRedirectOrigin,
   verifyOAuthState,
   type VercelApiRequest,
   type VercelApiResponse,
@@ -42,15 +44,24 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
     const companyId = state.companyId as string;
     const userId = state.userId as string;
     const accountsDomain = normalizeAccountsDomain(state.accountsDomain);
-    redirectOrigin = (state.redirectOrigin as string) || redirectOrigin;
-    returnTo =
-      typeof state.returnTo === 'string' && state.returnTo.startsWith('/')
-        ? state.returnTo
-        : '/settings';
-    const callbackUrl = (state.callbackUrl as string) || getCallbackUrl(req);
+    redirectOrigin = validateRedirectOrigin(state.redirectOrigin, redirectOrigin);
+    returnTo = safeReturnPath(state.returnTo);
+    const callbackUrl = getCallbackUrl(req);
 
     const tokens = await exchangeZohoCode(accountsDomain, code, callbackUrl);
     const service = getServiceClient();
+
+    // Clear stale destination folder if switching to a different Zoho account or data center
+    const { data: existingConn } = await service
+      .from('zoho_workdrive_connections')
+      .select('account_label, accounts_domain, folder_id, folder_name')
+      .eq('owner_id', userId)
+      .maybeSingle();
+
+    const sameAccount =
+      existingConn &&
+      existingConn.account_label === tokens.account_label &&
+      existingConn.accounts_domain === tokens.accounts_domain;
 
     const { data: connRow, error: connErr } = await service
       .from('zoho_workdrive_connections')
@@ -60,6 +71,8 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           company_id: companyId,
           account_label: tokens.account_label,
           accounts_domain: tokens.accounts_domain,
+          folder_id: sameAccount ? existingConn.folder_id : '',
+          folder_name: sameAccount ? existingConn.folder_name : '',
         },
         { onConflict: 'owner_id' },
       )

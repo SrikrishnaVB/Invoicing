@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AlertCircle, IndianRupee, X } from 'lucide-react';
 import type { Invoice, PaymentFormInput } from '../../types/domain';
 import { formatCurrency } from '../../utils/currency';
-import { getRemainingBalance } from '../../utils/invoiceTotals';
+import { localTodayIso } from '../../utils/dateFormat';
+import { getRemainingBalance, round2 } from '../../utils/invoiceTotals';
 
 interface RecordPaymentModalProps {
   invoice: Invoice;
@@ -27,21 +28,29 @@ export function RecordPaymentModal({
   const currency = invoice.currency_code || 'INR';
   const remaining = getRemainingBalance(invoice.grand_total, invoice.amount_paid);
 
-  const [amount, setAmount] = useState<string>(String(remaining));
-  const [paymentDate, setPaymentDate] = useState<string>(
-    new Date().toISOString().slice(0, 10),
-  );
+  const [amount, setAmount] = useState<string>(remaining > 0 ? String(remaining) : '');
+  const [paymentDate, setPaymentDate] = useState<string>(localTodayIso());
   const [paymentMethod, setPaymentMethod] = useState<string>(PAYMENT_METHODS[0]);
   const [reference, setReference] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, submitting]);
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
 
-    const parsedAmount = Number(amount);
+    const parsedAmount = round2(Number(amount));
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setError('Enter a payment amount greater than zero.');
       return;
@@ -65,8 +74,8 @@ export function RecordPaymentModal({
         amount: parsedAmount,
         paymentDate,
         paymentMethod,
-        reference,
-        notes,
+        reference: reference.trim(),
+        notes: notes.trim(),
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to record payment.');
@@ -75,15 +84,24 @@ export function RecordPaymentModal({
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="record-payment-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
+      }}
+    >
       <div className="card modal-card">
         <div className="table-card-header">
-          <h3>Record Payment · {invoice.invoice_number}</h3>
+          <h3 id="record-payment-modal-title">Record Payment · {invoice.invoice_number}</h3>
           <button
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={onClose}
             aria-label="Close modal"
+            disabled={submitting}
           >
             <X size={16} />
           </button>

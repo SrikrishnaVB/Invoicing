@@ -2,11 +2,16 @@ import {
   buildZohoAuthorizeUrl,
   getAuthenticatedOwnerCompany,
   getCallbackUrl,
+  getRequestOrigin,
   getValidWorkDriveSession,
+  HttpError,
   listWorkDriveFolders,
   normalizeAccountsDomain,
+  parseJsonSafe,
   PROVIDER,
+  safeReturnPath,
   signOAuthState,
+  validateRedirectOrigin,
   type VercelApiRequest,
   type VercelApiResponse,
 } from './_zohoWorkdrive.js';
@@ -44,21 +49,36 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
       return res.status(405).json({ error: 'Method not allowed.' });
     }
 
-    const body = (typeof req.body === 'string' ? JSON.parse(req.body) : req.body ?? {}) as Record<
-      string,
-      unknown
-    >;
-    const action = body.action as string;
+    let body: Record<string, unknown>;
+    if (typeof req.body === 'string') {
+      try {
+        const parsed = JSON.parse(req.body);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return res.status(400).json({ error: 'Invalid JSON request body.' });
+        }
+        body = parsed as Record<string, unknown>;
+      } catch {
+        return res.status(400).json({ error: 'Invalid JSON request body.' });
+      }
+    } else if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+      body = req.body as Record<string, unknown>;
+    } else {
+      body = {};
+    }
+    const action = typeof body.action === 'string' ? body.action : '';
 
     if (action === 'start_oauth') {
       const accountsDomain = normalizeAccountsDomain(body.accountsDomain);
-      const redirectOrigin = (body.redirectOrigin as string) || '';
+      const origin = getRequestOrigin(req);
+      const redirectOrigin = validateRedirectOrigin(body.redirectOrigin, origin);
+      const returnTo = safeReturnPath(body.returnTo);
       const callbackUrl = getCallbackUrl(req);
       const state = signOAuthState({
         companyId: company.id,
         userId: user.id,
         accountsDomain,
         redirectOrigin,
+        returnTo,
         callbackUrl,
         exp: Date.now() + 10 * 60_000,
       });
@@ -113,12 +133,22 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
     }
 
     if (action === 'upload') {
-      const invoiceId = body.invoiceId as string;
-      const fileName = body.fileName as string;
-      const pdfBase64 = body.pdfBase64 as string;
+      const invoiceId = typeof body.invoiceId === 'string' ? body.invoiceId.trim() : '';
+      const rawFileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+      const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64.trim() : '';
 
-      if (!invoiceId || !fileName || !pdfBase64) {
+      if (!invoiceId || !rawFileName || !pdfBase64) {
         return res.status(400).json({ error: 'Missing required upload fields.' });
+      }
+      const fileName =
+        rawFileName.replace(/[<>:"/\\|?*\u0000-\u001F]+/g, ' ').replace(/\s+/g, ' ').trim() ||
+        'invoice.pdf';
+      if (!/^[A-Za-z0-9+/=\s]+$/.test(pdfBase64)) {
+        return res.status(400).json({ error: 'Invalid PDF payload encoding.' });
+      }
+      const pdfBuffer = Buffer.from(pdfBase64, 'base64');
+      if (pdfBuffer.length < 4 || pdfBuffer.subarray(0, 4).toString('ascii') !== '%PDF') {
+        return res.status(400).json({ error: 'Uploaded file is not a valid PDF document.' });
       }
 
       const { data: invoiceRow, error: invError } = await service
@@ -128,7 +158,8 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
         .eq('company_id', company.id)
         .maybeSingle();
 
-      if (invError || !invoiceRow) {
+      if (invError) throw new HttpError(500, invError.message);
+      if (!invoiceRow) {
         return res.status(404).json({ error: 'Invoice not found for your company.' });
       }
 
@@ -146,7 +177,6 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           );
         }
 
-        const pdfBuffer = Buffer.from(pdfBase64, 'base64');
         const form = new FormData();
         form.append('filename', fileName);
         form.append('parent_id', parentId);
@@ -159,17 +189,17 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           headers: { Authorization: `Zoho-oauthtoken ${accessToken}` },
           body: form,
         });
-        const uploadData = (await uploadRes.json()) as {
+        const uploadData = await parseJsonSafe<{
           data?: Array<{ attributes?: { resource_id?: string; Permalink?: string } }>;
           errors?: Array<{ title?: string }>;
-        };
+        }>(uploadRes);
         const uploaded = uploadData?.data?.[0]?.attributes;
         if (!uploadRes.ok || !uploaded?.resource_id) {
           throw new Error(uploadData?.errors?.[0]?.title || 'Zoho WorkDrive upload failed.');
         }
 
         const fileId = uploaded.resource_id;
-        const fileUrl = uploaded.Permalink || `${workdriveBase}/file/${fileId}`;
+        const fileUrl = uploaded.Permalink || `${workdriveBase}/file/${encodeURIComponent(fileId)}`;
         const now = new Date().toISOString();
 
         const { error: updateError } = await service
@@ -187,15 +217,18 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           .eq('id', invoiceId)
           .eq('company_id', company.id);
 
-        if (updateError) throw new Error(updateError.message);
+        if (updateError) throw new HttpError(500, updateError.message);
 
-        await service.from('invoice_activities').insert({
+        const { error: actError } = await service.from('invoice_activities').insert({
           invoice_id: invoiceId,
           company_id: company.id,
           action: 'cloud_uploaded',
           description: `Uploaded PDF to Zoho WorkDrive (${folderName || parentId}).`,
           changes: { file_id: fileId, file_url: fileUrl },
         });
+        if (actError) {
+          console.error('Failed to log cloud_uploaded activity:', actError.message);
+        }
 
         return res.status(200).json({
           cloud_provider: PROVIDER,
@@ -210,7 +243,7 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
       } catch (uploadErr) {
         const errMsg =
           uploadErr instanceof Error ? uploadErr.message : 'Zoho WorkDrive upload failed.';
-        await service
+        const { error: failUpdErr } = await service
           .from('invoices')
           .update({
             cloud_provider: PROVIDER,
@@ -219,21 +252,39 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
           })
           .eq('id', invoiceId)
           .eq('company_id', company.id);
+        if (failUpdErr) {
+          console.error('Failed to record cloud upload error on invoice:', failUpdErr.message);
+        }
 
-        await service.from('invoice_activities').insert({
+        const { error: failActErr } = await service.from('invoice_activities').insert({
           invoice_id: invoiceId,
           company_id: company.id,
           action: 'cloud_upload_failed',
           description: `Zoho WorkDrive upload failed: ${errMsg}`,
         });
+        if (failActErr) {
+          console.error('Failed to log cloud_upload_failed activity:', failActErr.message);
+        }
 
         return res.status(502).json({ error: errMsg });
       }
     }
 
     if (action === 'delete_file') {
-      const fileId = body.fileId as string;
+      const fileId = typeof body.fileId === 'string' ? body.fileId.trim() : '';
       if (!fileId) return res.status(400).json({ error: 'Missing fileId.' });
+
+      // Ensure the requested file belongs to an invoice owned by this company
+      const { data: linkedInvoice, error: linkErr } = await service
+        .from('invoices')
+        .select('id')
+        .eq('company_id', company.id)
+        .eq('cloud_file_id', fileId)
+        .maybeSingle();
+      if (linkErr) throw new HttpError(500, linkErr.message);
+      if (!linkedInvoice) {
+        return res.status(404).json({ error: 'Cloud file not found for your company.' });
+      }
 
       const { accessToken, workdriveBase } = await getValidWorkDriveSession(
         service,
@@ -252,14 +303,15 @@ export default async function handler(req: VercelApiRequest, res: VercelApiRespo
         },
       );
       if (!delRes.ok && delRes.status !== 404) {
-        throw new Error('Failed to delete file from Zoho WorkDrive.');
+        throw new HttpError(502, 'Failed to delete file from Zoho WorkDrive.');
       }
       return res.status(200).json({ ok: true });
     }
 
     return res.status(400).json({ error: 'Unknown action.' });
   } catch (err) {
+    const status = err instanceof HttpError ? err.status : 500;
     const message = err instanceof Error ? err.message : 'Unexpected server error.';
-    return res.status(400).json({ error: message });
+    return res.status(status).json({ error: message });
   }
 }

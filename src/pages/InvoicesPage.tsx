@@ -95,7 +95,11 @@ export function InvoicesPage() {
   const [deleteTarget, setDeleteTarget] = useState<Invoice | null>(null);
   const [deleteCloudToo, setDeleteCloudToo] = useState(true);
   const [deletingTarget, setDeletingTarget] = useState(false);
+  const [deletingAllArchived, setDeletingAllArchived] = useState(false);
   const restoredEditorRef = useRef(false);
+  const loadRequestIdRef = useRef(0);
+  const invoicesRef = useRef<Invoice[]>([]);
+  invoicesRef.current = invoices;
 
   const navigateToView = useCallback(
     (nextMode: ViewMode, invoice: Invoice | null = null, nextArchived = showArchived) => {
@@ -122,6 +126,7 @@ export function InvoicesPage() {
   }, [searchParams, setSearchParams, showArchived]);
 
   const loadData = useCallback(async () => {
+    const requestId = ++loadRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
@@ -129,10 +134,12 @@ export function InvoicesPage() {
         listInvoices(companyId, isDevBypass),
         listCustomers(companyId, isDevBypass),
       ]);
+      if (requestId !== loadRequestIdRef.current) return;
       setInvoices(invRows);
       setCustomers(custRows);
       if (company) {
         const nextNum = await fetchNextInvoiceNumber(company, invRows, isDevBypass);
+        if (requestId !== loadRequestIdRef.current) return;
         setRemoteNextInvoiceNumber(nextNum);
       }
 
@@ -179,27 +186,51 @@ export function InvoicesPage() {
         }
       }
     } catch (err) {
+      if (requestId !== loadRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load invoices.');
     } finally {
-      setLoading(false);
+      if (requestId === loadRequestIdRef.current) {
+        setLoading(false);
+      }
     }
-  }, [companyId, isDevBypass, userId]);
+  }, [company, companyId, isDevBypass, navigateToView, urlInvoiceId, userId, viewMode]);
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const zohoConnected = params.get('zoho_connected');
-    const zohoError = params.get('zoho_error');
-    if (zohoConnected === '1') {
-      setSuccessMessage(
-        'Zoho WorkDrive connected. Your invoice draft is restored — click "Issue Invoice" to finish and upload.',
-      );
-      window.history.replaceState({}, '', window.location.pathname);
-    } else if (zohoError) {
-      setError(zohoError);
-      window.history.replaceState({}, '', window.location.pathname);
+    const zohoConnected = searchParams.get('zoho_connected');
+    const zohoError = searchParams.get('zoho_error');
+    if (zohoConnected === '1' || zohoError) {
+      if (zohoConnected === '1') {
+        setSuccessMessage(
+          'Zoho WorkDrive connected. Your invoice draft is restored — click "Issue Invoice" to finish and upload.',
+        );
+      } else if (zohoError) {
+        setError(zohoError);
+      }
+      const next = new URLSearchParams(searchParams);
+      next.delete('zoho_connected');
+      next.delete('zoho_error');
+      setSearchParams(next, { replace: true });
     }
+  }, [searchParams, setSearchParams]);
+
+  useEffect(() => {
     void loadData();
-  }, [loadData]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyId, isDevBypass, userId, company?.invoice_prefix, company?.invoice_padding]);
+
+  // Keep activeInvoice synced on browser Back/Forward navigation
+  useEffect(() => {
+    if ((viewMode === 'preview' || viewMode === 'edit') && urlInvoiceId) {
+      if (activeInvoice?.id !== urlInvoiceId) {
+        const found = invoices.find((inv) => inv.id === urlInvoiceId);
+        if (found && !(viewMode === 'edit' && found.status === 'cancelled')) {
+          setActiveInvoice(found);
+        }
+      }
+    } else if (viewMode === 'list' && activeInvoice !== null) {
+      setActiveInvoice(null);
+    }
+  }, [activeInvoice, invoices, urlInvoiceId, viewMode]);
 
   const filteredInvoices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -262,6 +293,8 @@ export function InvoicesPage() {
         return created;
       }
 
+      const existingActivities =
+        invoicesRef.current.find((inv) => inv.id === draftId)?.activities ?? [];
       const updated = await updateDraftInvoice(
         company,
         draftId,
@@ -269,7 +302,7 @@ export function InvoicesPage() {
         input,
         'draft',
         isDevBypass,
-        { skipActivity: true },
+        { skipActivity: true, existingActivities },
       );
       setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
       return updated;
@@ -379,7 +412,7 @@ export function InvoicesPage() {
         setPendingUploadProvider(null);
       }
     },
-    [loadData],
+    [company?.business_subtitle, loadData],
   );
 
   const handleRecordPayment = async (input: PaymentFormInput) => {
@@ -492,7 +525,7 @@ export function InvoicesPage() {
   };
 
   const handleDeleteAllArchived = async () => {
-    if (archivedCount === 0) return;
+    if (archivedCount === 0 || deletingAllArchived) return;
     if (
       !window.confirm(
         `Permanently delete all ${archivedCount} archived invoice(s)? This cannot be undone and will permanently remove those invoices, their line items, payment records, and activity history.`,
@@ -502,12 +535,19 @@ export function InvoicesPage() {
     }
     setError(null);
     setSuccessMessage(null);
+    setDeletingAllArchived(true);
+    const archivedIds = invoices.filter((inv) => Boolean(inv.archived_at)).map((inv) => inv.id);
     try {
       await permanentlyDeleteAllArchivedInvoices(companyId, isDevBypass);
+      for (const id of archivedIds) {
+        clearDraftBackup(userId, companyId, id);
+      }
       await loadData();
-      setSuccessMessage(`Permanently deleted ${archivedCount} archived invoice(s).`);
+      setSuccessMessage(`Permanently deleted ${archivedIds.length} archived invoice(s).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete archived invoices.');
+    } finally {
+      setDeletingAllArchived(false);
     }
   };
 
@@ -554,7 +594,6 @@ export function InvoicesPage() {
             isDevBypass={isDevBypass}
             onConfirm={async ({ uploadProvider }) => {
               const promptData = issuePrompt;
-              setIssuePrompt(null);
               await performSave(
                 promptData.input,
                 promptData.customer,
@@ -562,6 +601,7 @@ export function InvoicesPage() {
                 promptData.autosavedDraftId,
                 uploadProvider,
               );
+              setIssuePrompt(null);
             }}
             onClose={() => setIssuePrompt(null)}
           />
@@ -610,7 +650,6 @@ export function InvoicesPage() {
             isDevBypass={isDevBypass}
             onConfirm={async ({ uploadProvider }) => {
               const promptData = issuePrompt;
-              setIssuePrompt(null);
               await performSave(
                 promptData.input,
                 promptData.customer,
@@ -618,6 +657,7 @@ export function InvoicesPage() {
                 promptData.autosavedDraftId,
                 uploadProvider,
               );
+              setIssuePrompt(null);
             }}
             onClose={() => setIssuePrompt(null)}
           />
@@ -677,6 +717,7 @@ export function InvoicesPage() {
   if (viewMode === 'preview' && activeInvoice) {
     return (
       <>
+        {renderStatusBanners()}
         <InvoicePreview
           invoice={activeInvoice}
           companyBusinessSubtitle={company?.business_subtitle}

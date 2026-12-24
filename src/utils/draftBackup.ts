@@ -48,7 +48,16 @@ export function readDraftBackup(
   try {
     const raw = localStorage.getItem(backupKey(userId, companyId, draftKey));
     if (!raw) return null;
-    return JSON.parse(raw) as LocalDraftBackup;
+    const parsed = JSON.parse(raw) as Partial<LocalDraftBackup> | null;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Array.isArray(parsed.items) ||
+      typeof parsed.updatedAt !== 'string'
+    ) {
+      return null;
+    }
+    return parsed as LocalDraftBackup;
   } catch {
     return null;
   }
@@ -59,11 +68,12 @@ export function writeDraftBackup(
   companyId: string,
   draftKey: string,
   backup: LocalDraftBackup,
-): void {
+): boolean {
   try {
     localStorage.setItem(backupKey(userId, companyId, draftKey), JSON.stringify(backup));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 

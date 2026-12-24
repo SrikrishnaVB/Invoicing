@@ -5,13 +5,35 @@
 export function formatCurrency(amount: number, currencyCode = 'INR'): string {
   const normalized = (currencyCode || 'INR').trim().toUpperCase();
   const locale = normalized === 'INR' ? 'en-IN' : undefined;
+  const raw = Number(amount);
+  const safeValue = Number.isFinite(raw) ? (Object.is(raw, -0) || Math.abs(raw) < 0.005 ? 0 : raw) : 0;
 
-  return new Intl.NumberFormat(locale, {
-    style: 'currency',
-    currency: normalized,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number.isFinite(amount) ? amount : 0);
+  try {
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: normalized,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(safeValue);
+  } catch {
+    return `${normalized} ${safeValue.toFixed(2)}`;
+  }
+}
+
+export function getCurrencySymbol(currencyCode = 'INR'): string {
+  const normalized = (currencyCode || 'INR').trim().toUpperCase();
+  if (normalized === 'INR') return '₹';
+  try {
+    const parts = new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: normalized,
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 0,
+    }).formatToParts(0);
+    return parts.find((p) => p.type === 'currency')?.value || normalized;
+  } catch {
+    return normalized;
+  }
 }
 
 const ONES = [
@@ -84,13 +106,22 @@ function integerToIndianWords(num: number): string {
 }
 
 export function amountInWords(amount: number, currencyCode = 'INR'): string {
-  const safeAmount = Math.max(0, Number(amount) || 0);
-  const whole = Math.floor(safeAmount);
-  const fraction = Math.round((safeAmount - whole) * 100);
+  const raw = Number(amount);
+  const safeAmount = Number.isFinite(raw) && raw > 0 ? raw : 0;
+  const totalMinor = Math.round(safeAmount * 100);
+  const whole = Math.floor(totalMinor / 100);
+  const fraction = totalMinor % 100;
   const normalized = (currencyCode || 'INR').trim().toUpperCase();
 
   const unitName = normalized === 'INR' ? 'Indian Rupees' : normalized;
-  const subUnitName = normalized === 'INR' ? 'Paise' : 'Cents';
+  const subUnitName =
+    normalized === 'INR'
+      ? fraction === 1
+        ? 'Paisa'
+        : 'Paise'
+      : fraction === 1
+        ? 'Cent'
+        : 'Cents';
 
   const wholeWords = integerToIndianWords(whole);
   if (fraction > 0) {

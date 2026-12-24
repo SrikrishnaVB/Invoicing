@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Cloud, CheckCircle2, FolderOpen, Link2, Send, X } from 'lucide-react';
 import {
   connectZohoWorkDrive,
@@ -34,11 +34,19 @@ export function IssueInvoiceModal({
   const [savingFolder, setSavingFolder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const loadStatus = async () => {
     setLoadingStatus(true);
     try {
       const conn = await getZohoWorkDriveStatus(isDevBypass);
+      if (!mountedRef.current) return;
       setStatus(conn);
       if (conn.accounts_domain) {
         setAccountsDomain(conn.accounts_domain);
@@ -46,14 +54,29 @@ export function IssueInvoiceModal({
       if (conn.connected && !conn.folder_id) {
         setLoadingFolders(true);
         listZohoWorkDriveFolders()
-          .then((list) => setFolders(list))
-          .catch(() => setFolders([]))
-          .finally(() => setLoadingFolders(false));
+          .then((list) => {
+            if (mountedRef.current) setFolders(list);
+          })
+          .catch((folderErr) => {
+            if (mountedRef.current) {
+              setFolders([]);
+              setError(
+                folderErr instanceof Error
+                  ? folderErr.message
+                  : 'Unable to load Zoho WorkDrive folders.',
+              );
+            }
+          })
+          .finally(() => {
+            if (mountedRef.current) setLoadingFolders(false);
+          });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to check Zoho WorkDrive status.');
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : 'Unable to check Zoho WorkDrive status.');
+      }
     } finally {
-      setLoadingStatus(false);
+      if (mountedRef.current) setLoadingStatus(false);
     }
   };
 

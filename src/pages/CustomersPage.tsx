@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -45,17 +45,21 @@ export function CustomersPage() {
   const [form, setForm] = useState<CustomerFormInput>(EMPTY_FORM);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const loadRequestIdRef = useRef(0);
 
   const loadData = useCallback(async () => {
+    const reqId = ++loadRequestIdRef.current;
     setLoading(true);
     setError(null);
     try {
       const rows = await listCustomers(companyId, isDevBypass);
+      if (reqId !== loadRequestIdRef.current) return;
       setCustomers(rows);
     } catch (err) {
+      if (reqId !== loadRequestIdRef.current) return;
       setError(err instanceof Error ? err.message : 'Failed to load customers.');
     } finally {
-      setLoading(false);
+      if (reqId === loadRequestIdRef.current) setLoading(false);
     }
   }, [companyId, isDevBypass]);
 
@@ -118,15 +122,17 @@ export function CustomersPage() {
     setSubmitting(true);
     setSuccessMessage(null);
     try {
-      if (modalMode === 'create') {
-        await createCustomer(companyId, form, isDevBypass);
-        setSuccessMessage(`Customer "${form.name.trim()}" added.`);
-      } else if (modalMode === 'edit' && selectedCustomer) {
-        await updateCustomer(companyId, selectedCustomer.id, form, isDevBypass);
-        setSuccessMessage(`Customer "${form.name.trim()}" updated.`);
-      }
+      const msg =
+        modalMode === 'create'
+          ? (await createCustomer(companyId, form, isDevBypass),
+            `Customer "${form.name.trim()}" added.`)
+          : modalMode === 'edit' && selectedCustomer
+            ? (await updateCustomer(companyId, selectedCustomer.id, form, isDevBypass),
+              `Customer "${form.name.trim()}" updated.`)
+            : null;
       closeModal();
       await loadData();
+      if (msg) setSuccessMessage(msg);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save customer.');
     } finally {

@@ -128,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const lastUserCheckRef = useRef<number>(0);
   const loadedUserIdRef = useRef<string | null>(null);
+  const authRequestIdRef = useRef<number>(0);
   const loadedCompanyRef = useRef<CompanyProfile | null>(null);
   loadedCompanyRef.current = company;
 
@@ -178,6 +179,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const loadCompanyForSession = useCallback(
     async (activeSession: Session | null) => {
+      const requestId = ++authRequestIdRef.current;
       if (!AUTH_ENABLED) {
         setCompany(readDevCompany());
         setErrorMessage(null);
@@ -210,7 +212,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       try {
         const isValid = await verifyActiveUser(activeSession.access_token);
-        if (!isValid) return;
+        if (requestId !== authRequestIdRef.current || !isValid) return;
 
         const { data: companyRow, error: companyError } = await supabase
           .from('companies')
@@ -286,9 +288,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
       if (!mounted) return;
       setSession(nextSession);
+      if (event === 'TOKEN_REFRESHED' && nextSession?.user?.id === loadedUserIdRef.current) {
+        return;
+      }
       void loadCompanyForSession(nextSession);
     });
 
@@ -355,18 +360,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
+    authRequestIdRef.current += 1;
     if (!AUTH_ENABLED) {
       setStatus('ready');
       return;
     }
 
     const supabase = getSupabaseClient();
-    if (!supabase) return;
-    await supabase.auth.signOut();
-    setSession(null);
-    setCompany(null);
-    setErrorMessage(null);
-    setStatus('unauthenticated');
+    try {
+      if (supabase) {
+        await supabase.auth.signOut();
+      }
+    } finally {
+      loadedUserIdRef.current = null;
+      setSession(null);
+      setCompany(null);
+      setErrorMessage(null);
+      setStatus('unauthenticated');
+    }
   }, []);
 
   const createCompany = useCallback(
@@ -412,14 +423,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           msme_number: (input.msmeNumber ?? '').trim().toUpperCase(),
           business_subtitle: (input.businessSubtitle ?? '').trim(),
           qr_code_url: (input.qrCodeUrl ?? '').trim(),
-          invoice_prefix: input.invoicePrefix ?? 'INV-',
+          invoice_prefix: (input.invoicePrefix ?? 'INV-').trim() || 'INV-',
           invoice_padding: Math.min(8, Math.max(1, Number(input.invoicePadding) || 3)),
           gst_rates: input.gstRates ?? company?.gst_rates ?? [0, 5, 12, 18, 28],
           default_currency: input.defaultCurrency.trim().toUpperCase(),
           payment_instructions: input.paymentInstructions.trim(),
           updated_at: new Date().toISOString(),
         };
-        localStorage.setItem(DEV_COMPANY_STORAGE_KEY, JSON.stringify(nextCompany));
+        try {
+          localStorage.setItem(DEV_COMPANY_STORAGE_KEY, JSON.stringify(nextCompany));
+        } catch {
+          // Ignore storage quota errors
+        }
         setCompany(nextCompany);
         return { error: null };
       }
@@ -440,7 +455,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           msme_number: (input.msmeNumber ?? '').trim().toUpperCase(),
           business_subtitle: (input.businessSubtitle ?? '').trim(),
           qr_code_url: (input.qrCodeUrl ?? '').trim(),
-          invoice_prefix: input.invoicePrefix ?? 'INV-',
+          invoice_prefix: (input.invoicePrefix ?? 'INV-').trim() || 'INV-',
           invoice_padding: Math.min(8, Math.max(1, Number(input.invoicePadding) || 3)),
           gst_rates: input.gstRates ?? company?.gst_rates ?? [0, 5, 12, 18, 28],
           default_currency: input.defaultCurrency.trim().toUpperCase(),
@@ -458,7 +473,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setCompany(data as CompanyProfile);
       return { error: null };
     },
-    [company],
+    [company, session?.user?.id],
   );
 
   const refreshCompany = useCallback(async () => {
