@@ -502,6 +502,13 @@ export async function createInvoice(
   };
 }
 
+export class DraftNotFoundError extends Error {
+  constructor(message = 'Draft invoice no longer exists.') {
+    super(message);
+    this.name = 'DraftNotFoundError';
+  }
+}
+
 export async function updateDraftInvoice(
   company: CompanyProfile,
   invoiceId: string,
@@ -560,7 +567,7 @@ export async function updateDraftInvoice(
       };
       return updatedInvoice;
     });
-    if (!updatedInvoice) throw new Error('Draft invoice not found.');
+    if (!updatedInvoice) throw new DraftNotFoundError();
     writeDevInvoices(next);
     if (status === 'sent') {
       advanceDevSeqState(company, finalNumber);
@@ -570,6 +577,22 @@ export async function updateDraftInvoice(
 
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client is not configured.');
+
+  // Verify the parent draft still exists and belongs to this company before touching items
+  const { data: existingDraft, error: existingDraftError } = await supabase
+    .from('invoices')
+    .select('id, status')
+    .eq('id', invoiceId)
+    .eq('company_id', company.id)
+    .maybeSingle();
+
+  if (existingDraftError) throw new Error(existingDraftError.message);
+  if (!existingDraft) {
+    throw new DraftNotFoundError();
+  }
+  if (existingDraft.status !== 'draft') {
+    throw new Error('Only draft invoices can be edited.');
+  }
 
   // Replace line items while invoice is still in 'draft' status (required by RLS)
   const { error: deleteItemsError } = await supabase
@@ -1087,6 +1110,25 @@ export async function updateIssuedInvoice(
 
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase client is not configured.');
+
+  // Verify the parent invoice still exists and is editable before replacing line items
+  const { data: existingRow, error: existingRowError } = await supabase
+    .from('invoices')
+    .select('id, status')
+    .eq('id', existingInvoice.id)
+    .eq('company_id', company.id)
+    .maybeSingle();
+
+  if (existingRowError) throw new Error(existingRowError.message);
+  if (!existingRow) {
+    throw new Error('Issued invoice no longer exists.');
+  }
+  if (existingRow.status === 'cancelled') {
+    throw new Error('Cancelled invoices cannot be edited.');
+  }
+  if (existingRow.status === 'draft') {
+    throw new Error('Use draft editing for draft invoices.');
+  }
 
   const { error: deleteItemsError } = await supabase
     .from('invoice_items')

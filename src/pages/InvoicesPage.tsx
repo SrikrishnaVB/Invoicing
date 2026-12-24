@@ -28,6 +28,7 @@ import {
   archiveInvoice,
   cancelInvoice,
   createInvoice,
+  DraftNotFoundError,
   fetchNextInvoiceNumber,
   listInvoices,
   permanentlyDeleteAllArchivedInvoices,
@@ -54,6 +55,7 @@ import {
   clearOpenEditorSession,
   readDraftBackup,
   readOpenEditorSession,
+  writeDraftBackup,
   writeOpenEditorSession,
 } from '../utils/draftBackup';
 import { getNextInvoiceNumber, getRemainingBalance } from '../utils/invoiceTotals';
@@ -174,6 +176,11 @@ export function InvoicesPage() {
                 if (found) {
                   navigateToView('edit', found);
                 } else {
+                  writeDraftBackup(userId, companyId, 'new', {
+                    ...backup,
+                    draftId: null,
+                  });
+                  clearDraftBackup(userId, companyId, backup.draftId);
                   navigateToView('create', null);
                 }
               } else {
@@ -295,17 +302,32 @@ export function InvoicesPage() {
 
       const existingActivities =
         invoicesRef.current.find((inv) => inv.id === draftId)?.activities ?? [];
-      const updated = await updateDraftInvoice(
-        company,
-        draftId,
-        customer,
-        input,
-        'draft',
-        isDevBypass,
-        { skipActivity: true, existingActivities },
-      );
-      setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
-      return updated;
+      try {
+        const updated = await updateDraftInvoice(
+          company,
+          draftId,
+          customer,
+          input,
+          'draft',
+          isDevBypass,
+          { skipActivity: true, existingActivities },
+        );
+        setInvoices((prev) => prev.map((inv) => (inv.id === updated.id ? updated : inv)));
+        return updated;
+      } catch (err) {
+        if (err instanceof DraftNotFoundError) {
+          clearDraftBackup(userId, companyId, draftId);
+          const created = await createInvoice(company, customer, input, 'draft', isDevBypass);
+          setInvoices((prev) => [created, ...prev.filter((inv) => inv.id !== created.id && inv.id !== draftId)]);
+          writeOpenEditorSession(userId, companyId, {
+            mode: 'edit',
+            invoiceId: created.id,
+            updatedAt: new Date().toISOString(),
+          });
+          return created;
+        }
+        throw err;
+      }
     },
     [company, companyId, isDevBypass, userId],
   );
@@ -336,32 +358,63 @@ export function InvoicesPage() {
     if (!company) return;
 
     if (viewMode === 'create') {
-      const saved = autosavedDraftId
-        ? await updateDraftInvoice(company, autosavedDraftId, customer, input, status, isDevBypass, {
-            skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
-            changedFields,
-          })
-        : await createInvoice(company, customer, input, status, isDevBypass);
+      let saved: Invoice;
+      if (autosavedDraftId) {
+        try {
+          saved = await updateDraftInvoice(
+            company,
+            autosavedDraftId,
+            customer,
+            input,
+            status,
+            isDevBypass,
+            {
+              skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
+              changedFields,
+            },
+          );
+        } catch (err) {
+          if (err instanceof DraftNotFoundError) {
+            clearDraftBackup(userId, companyId, autosavedDraftId);
+            saved = await createInvoice(company, customer, input, status, isDevBypass);
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        saved = await createInvoice(company, customer, input, status, isDevBypass);
+      }
       clearOpenEditorSession(userId, companyId);
       await loadData();
       setPendingUploadProvider(uploadProvider);
       navigateToView('preview', saved);
     } else if (viewMode === 'edit' && activeInvoice) {
-      const updated =
-        activeInvoice.status === 'draft'
-          ? await updateDraftInvoice(
-              company,
-              activeInvoice.id,
-              customer,
-              input,
-              status,
-              isDevBypass,
-              {
-                skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
-                changedFields,
-              },
-            )
-          : await updateIssuedInvoice(company, activeInvoice, customer, input, isDevBypass);
+      let updated: Invoice;
+      if (activeInvoice.status === 'draft') {
+        try {
+          updated = await updateDraftInvoice(
+            company,
+            activeInvoice.id,
+            customer,
+            input,
+            status,
+            isDevBypass,
+            {
+              skipActivity: status === 'draft' && (!changedFields || changedFields.length === 0),
+              changedFields,
+            },
+          );
+        } catch (err) {
+          if (err instanceof DraftNotFoundError) {
+            clearDraftBackup(userId, companyId, activeInvoice.id);
+            updated = await createInvoice(company, customer, input, status, isDevBypass);
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        updated = await updateIssuedInvoice(company, activeInvoice, customer, input, isDevBypass);
+      }
       clearOpenEditorSession(userId, companyId);
       await loadData();
       setPendingUploadProvider(uploadProvider);
@@ -480,6 +533,10 @@ export function InvoicesPage() {
       }
       await permanentlyDeleteInvoice(companyId, invoice.id, isDevBypass);
       clearDraftBackup(userId, companyId, invoice.id);
+      const newBackup = readDraftBackup(userId, companyId, 'new');
+      if (newBackup?.draftId === invoice.id) {
+        clearDraftBackup(userId, companyId, 'new');
+      }
       await loadData();
       if (viewMode === 'preview' && activeInvoice?.id === invoice.id) {
         navigateToView('list', null);
@@ -541,6 +598,10 @@ export function InvoicesPage() {
       await permanentlyDeleteAllArchivedInvoices(companyId, isDevBypass);
       for (const id of archivedIds) {
         clearDraftBackup(userId, companyId, id);
+      }
+      const newBackup = readDraftBackup(userId, companyId, 'new');
+      if (newBackup?.draftId && archivedIds.includes(newBackup.draftId)) {
+        clearDraftBackup(userId, companyId, 'new');
       }
       await loadData();
       setSuccessMessage(`Permanently deleted ${archivedIds.length} archived invoice(s).`);

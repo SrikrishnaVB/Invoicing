@@ -624,8 +624,12 @@ export function InvoiceForm({
 
       try {
         const versionAtStart = editVersionRef.current;
-        const saved = await onAutosaveDraft(savedDraftIdRef.current, input, snap.selectedCustomer);
+        const prevDraftId = savedDraftIdRef.current;
+        const saved = await onAutosaveDraft(prevDraftId, input, snap.selectedCustomer);
         savedDraftIdRef.current = saved.id;
+        if (prevDraftId && prevDraftId !== saved.id) {
+          clearDraftBackup(userId, company.id, prevDraftId);
+        }
         if (!mountedRef.current) return;
         const hasNewerEdits = editVersionRef.current !== versionAtStart;
         if (!hasNewerEdits) {
